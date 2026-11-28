@@ -176,6 +176,14 @@ export function parseBaseYaml(rawYaml: string): BaseConfig {
   }
 }
 
+function escapeFilterStr(value: unknown): string {
+  return String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function unescapeFilterStr(value: string): string {
+  return value.replace(/\\(["'\\])/g, '$1');
+}
+
 /**
  * Convert a single BaseFilterRule into an Obsidian-compatible expression string.
  */
@@ -185,7 +193,7 @@ export function ruleToExpression(rule: BaseFilterRule): string {
 
   // 1. file.inFolder
   if (field === 'file.inFolder') {
-    const cleanFolder = String(val ?? '').replace(/"/g, '\\"');
+    const cleanFolder = escapeFilterStr(val);
     if (rule.operator === '!=') {
       return `!file.inFolder("${cleanFolder}")`;
     }
@@ -194,7 +202,7 @@ export function ruleToExpression(rule: BaseFilterRule): string {
 
   // 2. file.hasTag
   if (field === 'file.hasTag') {
-    const cleanTag = String(val ?? '').replace(/^#/, '').replace(/"/g, '\\"');
+    const cleanTag = escapeFilterStr(String(val ?? '').replace(/^#/, ''));
     if (rule.operator === '!=') {
       return `!file.hasTag("${cleanTag}")`;
     }
@@ -203,7 +211,7 @@ export function ruleToExpression(rule: BaseFilterRule): string {
 
   // 3. file.hasLink
   if (field === 'file.hasLink') {
-    const cleanLink = String(val ?? '').replace(/^\[\[/, '').replace(/\]\]$/, '').replace(/"/g, '\\"');
+    const cleanLink = escapeFilterStr(String(val ?? '').replace(/^\[\[/, '').replace(/\]\]$/, ''));
     if (rule.operator === '!=') {
       return `!file.hasLink("${cleanLink}")`;
     }
@@ -220,11 +228,11 @@ export function ruleToExpression(rule: BaseFilterRule): string {
 
   // 4. contains / startsWith
   if (rule.operator === 'contains') {
-    const cleanStr = String(val ?? '').replace(/"/g, '\\"');
+    const cleanStr = escapeFilterStr(val);
     return `${field}.contains("${cleanStr}")`;
   }
   if (rule.operator === 'startsWith') {
-    const cleanStr = String(val ?? '').replace(/"/g, '\\"');
+    const cleanStr = escapeFilterStr(val);
     return `${field}.startsWith("${cleanStr}")`;
   }
 
@@ -236,57 +244,57 @@ export function ruleToExpression(rule: BaseFilterRule): string {
   if (typeof val === 'boolean') {
     return `${field} ${op} ${val}`;
   }
-  // If string represents a clean number for numeric comparisons
-  if (['>', '<', '>=', '<='].includes(op) && !isNaN(Number(val)) && String(val).trim() !== '') {
+  // If string represents a canonical number for numeric comparisons (preserve partial inputs like "1." or "1.0")
+  if (['>', '<', '>=', '<='].includes(op) && /^[+-]?(?:0|[1-9]\d*)(?:\.\d*[1-9])?$/.test(String(val).trim())) {
     return `${field} ${op} ${Number(val)}`;
   }
 
-  const cleanStr = String(val ?? '').replace(/"/g, '\\"');
+  const cleanStr = escapeFilterStr(val);
   return `${field} ${op} "${cleanStr}"`;
 }
 
 /**
  * Parse an expression string into a structured BaseFilterRule.
  */
-export function expressionToRule(expr: string, idPrefix = 'rule'): BaseFilterRule {
+export function expressionToRule(expr: string, idPrefix = 'rule-0'): BaseFilterRule {
   const trimmed = expr.trim();
-  const ruleId = `${idPrefix}-${Math.random().toString(36).slice(2, 9)}`;
+  const ruleId = idPrefix;
 
   // 1. file.inFolder("...")
-  const inFolderMatch = trimmed.match(/^(!)?\s*file\.inFolder\(\s*["']([^"']+)["']\s*\)$/i);
+  const inFolderMatch = trimmed.match(/^(!)?\s*file\.inFolder\(\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)')\s*\)$/i);
   if (inFolderMatch) {
     return {
       id: ruleId,
       field: 'file.inFolder',
       operator: inFolderMatch[1] ? '!=' : '==',
-      value: inFolderMatch[2],
+      value: unescapeFilterStr(inFolderMatch[2] ?? inFolderMatch[3] ?? ''),
     };
   }
 
   // 2. file.hasTag("...")
-  const hasTagMatch = trimmed.match(/^(!)?\s*file\.hasTag\(\s*["']([^"']+)["']\s*\)$/i);
+  const hasTagMatch = trimmed.match(/^(!)?\s*file\.hasTag\(\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)')\s*\)$/i);
   if (hasTagMatch) {
     return {
       id: ruleId,
       field: 'file.hasTag',
       operator: hasTagMatch[1] ? '!=' : '==',
-      value: hasTagMatch[2],
+      value: unescapeFilterStr(hasTagMatch[2] ?? hasTagMatch[3] ?? ''),
     };
   }
 
   // 3. file.hasLink("...")
-  const hasLinkMatch = trimmed.match(/^(!)?\s*file\.hasLink\(\s*["']([^"']+)["']\s*\)$/i);
+  const hasLinkMatch = trimmed.match(/^(!)?\s*file\.hasLink\(\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)')\s*\)$/i);
   if (hasLinkMatch) {
     return {
       id: ruleId,
       field: 'file.hasLink',
       operator: hasLinkMatch[1] ? '!=' : '==',
-      value: hasLinkMatch[2],
+      value: unescapeFilterStr(hasLinkMatch[2] ?? hasLinkMatch[3] ?? ''),
     };
   }
 
   // 3. isEmpty: field == null || field == ""
-  const isEmptyMatch = trimmed.match(/^([a-zA-Z0-9_.]+)\s*==\s*null\s*\|\|\s*\1\s*==\s*["']{2}$/);
+  const isEmptyMatch = trimmed.match(/^([a-zA-Z0-9_$äöüÄÖÜß.-]+)\s*==\s*null\s*\|\|\s*\1\s*==\s*["']{2}$/);
   if (isEmptyMatch) {
     return {
       id: ruleId,
@@ -297,7 +305,7 @@ export function expressionToRule(expr: string, idPrefix = 'rule'): BaseFilterRul
   }
 
   // 4. !isEmpty: field != null && field != ""
-  const notEmptyMatch = trimmed.match(/^([a-zA-Z0-9_.]+)\s*!=\s*null\s*&&\s*\1\s*!=\s*["']{2}$/);
+  const notEmptyMatch = trimmed.match(/^([a-zA-Z0-9_$äöüÄÖÜß.-]+)\s*!=\s*null\s*&&\s*\1\s*!=\s*["']{2}$/);
   if (notEmptyMatch) {
     return {
       id: ruleId,
@@ -308,29 +316,29 @@ export function expressionToRule(expr: string, idPrefix = 'rule'): BaseFilterRul
   }
 
   // 5. contains: field.contains("...") or field.includes("...")
-  const containsMatch = trimmed.match(/^([a-zA-Z0-9_.]+)\.(?:contains|includes)\(\s*["']([^"']*)["']\s*\)$/);
+  const containsMatch = trimmed.match(/^([a-zA-Z0-9_$äöüÄÖÜß.-]+)\.(?:contains|includes)\(\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)')\s*\)$/);
   if (containsMatch) {
     return {
       id: ruleId,
       field: containsMatch[1],
       operator: 'contains',
-      value: containsMatch[2],
+      value: unescapeFilterStr(containsMatch[2] ?? containsMatch[3] ?? ''),
     };
   }
 
   // 6. startsWith: field.startsWith("...")
-  const startsWithMatch = trimmed.match(/^([a-zA-Z0-9_.]+)\.startsWith\(\s*["']([^"']*)["']\s*\)$/);
+  const startsWithMatch = trimmed.match(/^([a-zA-Z0-9_$äöüÄÖÜß.-]+)\.startsWith\(\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)')\s*\)$/);
   if (startsWithMatch) {
     return {
       id: ruleId,
       field: startsWithMatch[1],
       operator: 'startsWith',
-      value: startsWithMatch[2],
+      value: unescapeFilterStr(startsWithMatch[2] ?? startsWithMatch[3] ?? ''),
     };
   }
 
   // 7. Standard binary comparisons: field == "val", field != 10, field > 5, etc.
-  const compMatch = trimmed.match(/^([a-zA-Z0-9_.]+)\s*(===|==|!==|!=|>=|<=|>|<)\s*(.*)$/);
+  const compMatch = trimmed.match(/^([a-zA-Z0-9_$äöüÄÖÜß.-]+)\s*(===|==|!==|!=|>=|<=|>|<)\s*(.*)$/);
   if (compMatch) {
     const field = compMatch[1];
     let rawOp = compMatch[2];
@@ -341,12 +349,12 @@ export function expressionToRule(expr: string, idPrefix = 'rule'): BaseFilterRul
 
     let rawVal = compMatch[3].trim();
     // String quotes
-    if ((rawVal.startsWith('"') && rawVal.endsWith('"')) || (rawVal.startsWith("'") && rawVal.endsWith("'"))) {
+    if (/^"(?:\\.|[^"])*"$/.test(rawVal) || /^'(?:\\.|[^'])*'$/.test(rawVal)) {
       return {
         id: ruleId,
         field,
         operator: op,
-        value: rawVal.slice(1, -1),
+        value: unescapeFilterStr(rawVal.slice(1, -1)),
       };
     }
     // Number

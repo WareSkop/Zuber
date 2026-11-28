@@ -1924,4 +1924,100 @@ views:
       undefined
     );
   });
+
+  it('preserves filter input DOM node and focus across keystrokes in BaseEditor / BaseFilterPopover', async () => {
+    const yaml = `
+filters:
+  and:
+    - 'tags.contains("N")'
+views:
+  - type: table
+    name: Tabelle
+`.trim();
+
+    const sampleFiles = [
+      {
+        path: 'Notes/2026-09-23.md',
+        name: '2026-09-23.md',
+        folder: 'Notes',
+        tags: ['Netzwerk'],
+        properties: [{ key: 'tags', value: ['Netzwerk'] }],
+      },
+      {
+        path: 'Notes/Zielnotiz.md',
+        name: 'Zielnotiz.md',
+        folder: 'Notes',
+        tags: [],
+        properties: [],
+      },
+    ];
+
+    const handleChange = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <BaseEditor
+          filePath="Notes/Test.base"
+          rawContent={yaml}
+          onChange={handleChange}
+          onSelectNote={vi.fn()}
+          allFiles={sampleFiles}
+        />
+      );
+    });
+
+    // Open Filter popover
+    const filterToggleBtn = container.querySelector('.filter-toggle-btn') as HTMLButtonElement;
+    expect(filterToggleBtn).toBeTruthy();
+    await act(async () => {
+      filterToggleBtn.click();
+    });
+
+    const inputEl = container.querySelector('.base-filter-popover .base-filter-input') as HTMLInputElement;
+    expect(inputEl).toBeTruthy();
+    expect(inputEl.value).toBe('N');
+
+    inputEl.focus();
+    expect(document.activeElement).toBe(inputEl);
+
+    const nativeInputSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    const typedSteps = ['Ne', 'Net', 'Netz', 'Netzw', 'Netzwerk'];
+
+    for (const nextValue of typedSteps) {
+      await act(async () => {
+        nativeInputSetter?.call(inputEl, nextValue);
+        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const currentInput = container.querySelector('.base-filter-popover .base-filter-input') as HTMLInputElement;
+      expect(currentInput).toBe(inputEl);
+      expect(currentInput.value).toBe(nextValue);
+      expect(document.activeElement).toBe(inputEl);
+    }
+
+    // Switch field to file.hasLink, clear value to "", and continue typing without losing focus
+    const fieldSelect = container.querySelector('.base-filter-popover .field-select') as HTMLSelectElement;
+    expect(fieldSelect).toBeTruthy();
+    const nativeSelectSetter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set;
+
+    await act(async () => {
+      nativeSelectSetter?.call(fieldSelect, 'file.hasLink');
+      fieldSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    const linkInput = container.querySelector('.base-filter-popover .base-filter-input.val-input') as HTMLInputElement;
+    expect(linkInput).toBeTruthy();
+    linkInput.focus();
+    expect(document.activeElement).toBe(linkInput);
+
+    for (const nextValue of ['', 'Z', 'Zi', 'Zie', 'Ziel']) {
+      await act(async () => {
+        nativeInputSetter?.call(linkInput, nextValue);
+        linkInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const currentLinkInput = container.querySelector('.base-filter-popover .base-filter-input.val-input') as HTMLInputElement;
+      expect(currentLinkInput).toBe(linkInput);
+      expect(currentLinkInput.value).toBe(nextValue);
+      expect(document.activeElement).toBe(linkInput);
+    }
+  });
 });

@@ -485,4 +485,39 @@ views:
     expect(formatDateTime('')).toBe('');
     expect(formatDateTime('invalid-date')).toBe('invalid-date');
   });
+
+  it('produces deterministic rule IDs and round-trips empty strings, escaped quotes, umlauts, and partial numbers', () => {
+    const filters = {
+      and: [
+        'file.inFolder("")',
+        'file.hasTag("")',
+        'file.hasLink("")',
+        'tags.contains("")',
+        'tags.contains("Netzwerk \\"Core\\"")',
+        'Größe-üöä >= 1.5',
+      ],
+    };
+
+    const first = extractFilterRules(filters);
+    const second = extractFilterRules(filters);
+
+    expect(first.map((r) => r.id)).toEqual(['rule-0', 'rule-1', 'rule-2', 'rule-3', 'rule-4', 'rule-5']);
+    expect(second.map((r) => r.id)).toEqual(first.map((r) => r.id));
+
+    expect(first[0]).toMatchObject({ field: 'file.inFolder', operator: '==', value: '' });
+    expect(first[1]).toMatchObject({ field: 'file.hasTag', operator: '==', value: '' });
+    expect(first[2]).toMatchObject({ field: 'file.hasLink', operator: '==', value: '' });
+    expect(first[3]).toMatchObject({ field: 'tags', operator: 'contains', value: '' });
+    expect(first[4]).toMatchObject({ field: 'tags', operator: 'contains', value: 'Netzwerk "Core"' });
+    expect(first[5]).toMatchObject({ field: 'Größe-üöä', operator: '>=', value: 1.5 });
+
+    // Round-trip escaped quotes & partial numeric strings
+    expect(ruleToExpression(first[4])).toBe('tags.contains("Netzwerk \\"Core\\"")');
+    expect(
+      ruleToExpression({ id: 'rule-0', field: 'priority', operator: '>', value: '1.' })
+    ).toBe('priority > "1."');
+    expect(
+      expressionToRule('priority > "1."', 'rule-0')
+    ).toMatchObject({ field: 'priority', operator: '>', value: '1.' });
+  });
 });

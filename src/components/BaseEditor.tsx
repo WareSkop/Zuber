@@ -195,13 +195,36 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
     }
   }, [config, allFiles, safeViewIndex, filePath]);
 
+  const lastEditedFiltersRef = useRef<{
+    filePath: string;
+    viewIndex: number;
+    filtersObj: BaseViewConfig['filters'];
+    rules: BaseFilterRule[];
+  } | null>(null);
+
   // Active filter rules (from active view if present, otherwise global)
+  const activeFilterSource = activeView.filters ?? config.filters;
   const activeFilterRules: BaseFilterRule[] = useMemo(() => {
-    if (activeView.filters) {
-      return extractFilterRules(activeView.filters);
+    const last = lastEditedFiltersRef.current;
+    if (
+      last &&
+      last.filePath === filePath &&
+      last.viewIndex === safeViewIndex &&
+      last.filtersObj === activeFilterSource
+    ) {
+      return last.rules;
     }
-    return extractFilterRules(config.filters);
-  }, [activeView.filters, config.filters]);
+    const extracted = extractFilterRules(activeFilterSource);
+    if (
+      last &&
+      last.filePath === filePath &&
+      last.viewIndex === safeViewIndex &&
+      last.rules.length === extracted.length
+    ) {
+      return extracted.map((r, idx) => ({ ...r, id: last.rules[idx].id }));
+    }
+    return extracted;
+  }, [activeFilterSource, filePath, safeViewIndex]);
 
   // ----------------------------------------------------
   // Handlers for Views (Add, Rename, Duplicate, Delete)
@@ -607,6 +630,12 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
   // ----------------------------------------------------
   const handleFilterRulesChange = (newRules: BaseFilterRule[]) => {
     const filtersObj = rulesToFiltersObject(newRules);
+    lastEditedFiltersRef.current = {
+      filePath,
+      viewIndex: safeViewIndex,
+      filtersObj,
+      rules: newRules,
+    };
 
     // If view already had its own filters, update view filters, otherwise global filters
     if (activeView.filters || !config.filters) {
