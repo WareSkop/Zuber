@@ -131,7 +131,11 @@ import {
 } from './crypto/unlockedFoldersStore';
 import type { SettingsTab } from './components/SettingsModal';
 import { wrapMatchIndex } from './utils/mobileSearchUtils';
-import { waitForEmbedsToRender } from './utils/pdfExport';
+import {
+  buildPrintPageStyleCss,
+  getPdfExportSettings,
+  waitForEmbedsToRender,
+} from './utils/pdfExport';
 import { EditorToolbar } from './components/EditorToolbar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileEditBar } from './components/MobileEditBar';
@@ -1673,7 +1677,27 @@ export const App: React.FC = () => {
       const prevMode = editorModeRef.current;
       const prevTitle = document.title;
       const cleanName = (logicalPath.split('/').pop() || 'Note').replace(/\.md$/i, '');
+      const folder = logicalPath.includes('/')
+        ? logicalPath.slice(0, logicalPath.lastIndexOf('/'))
+        : '';
       document.title = cleanName;
+
+      // Inject dynamic @page print CSS for configured headers/footers & chrome suppression
+      const existingPrintStyle = document.getElementById('zuber-dynamic-print-style');
+      if (existingPrintStyle) existingPrintStyle.remove();
+      const pdfSettings = getPdfExportSettings();
+      const dynamicPrintCss = buildPrintPageStyleCss(pdfSettings, {
+        title: cleanName,
+        date: new Date().toLocaleDateString(),
+        folder,
+      });
+      let injectedPrintStyle: HTMLStyleElement | null = null;
+      if (dynamicPrintCss) {
+        injectedPrintStyle = document.createElement('style');
+        injectedPrintStyle.id = 'zuber-dynamic-print-style';
+        injectedPrintStyle.textContent = dynamicPrintCss;
+        document.head.appendChild(injectedPrintStyle);
+      }
 
       if (prevMode !== 'reading') {
         setEditorMode('reading');
@@ -1685,6 +1709,10 @@ export const App: React.FC = () => {
         restored = true;
         window.removeEventListener('afterprint', restore);
         document.title = prevTitle;
+        if (injectedPrintStyle) {
+          injectedPrintStyle.remove();
+          injectedPrintStyle = null;
+        }
         if (prevMode !== 'reading') {
           setEditorMode(prevMode);
         }
@@ -4054,6 +4082,7 @@ export const App: React.FC = () => {
                   rawContent={activeNote.rawContent}
                   mode={editorMode}
                   allNotes={allNotesForEditor}
+                  allFiles={allFiles}
                   allTags={allTagNames}
                   scrollToLine={scrollToLine}
                   inNoteSearchQuery={inNoteSearchQuery}

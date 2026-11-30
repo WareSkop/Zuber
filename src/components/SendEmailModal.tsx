@@ -8,7 +8,10 @@ import { stripZencExt } from '../crypto/folderCrypto';
 import { renderReadingHtml } from '../utils/readingMode';
 import { mountReadingCanvasAndBaseEmbeds } from '../utils/readingEmbeds';
 import {
+  applyPdfHeadersAndFooters,
   captureElementToPng,
+  getPdfContentMargins,
+  getPdfExportSettings,
   sanitizePdfText,
   waitForEmbedsToRender,
 } from '../utils/pdfExport';
@@ -42,17 +45,19 @@ async function generateClientPdfBase64(
   });
 
   // Convert rendered Reading Mode HTML into structured PDF + captured visual embeds
+  const pdfSettings = getPdfExportSettings();
+  const margins = getPdfContentMargins(pdfSettings);
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
-  const margin = 18;
-  const maxWidth = pageWidth - margin * 2;
-  let y = 20;
+  const margin = margins.left;
+  const maxWidth = pageWidth - margins.left - margins.right;
+  let y = margins.top;
 
   const ensureSpace = (neededMm: number) => {
-    if (y + neededMm > pageHeight - margin) {
+    if (y + neededMm > pageHeight - margins.bottom) {
       doc.addPage();
-      y = margin;
+      y = margins.top;
     }
   };
 
@@ -94,7 +99,7 @@ async function generateClientPdfBase64(
         const tag = el.tagName.toLowerCase();
         if (el.classList.contains('print-page-break')) {
           doc.addPage();
-          y = margin;
+          y = margins.top;
           continue;
         }
 
@@ -104,7 +109,7 @@ async function generateClientPdfBase64(
         ) {
           const captured = await captureElementToPng(el);
           if (captured && captured.width > 0 && captured.height > 0) {
-            const maxImgHeight = pageHeight - margin * 2;
+            const maxImgHeight = pageHeight - margins.top - margins.bottom;
             let imgW = maxWidth;
             let imgH = (captured.height / captured.width) * imgW;
             if (imgH > maxImgHeight) {
@@ -174,6 +179,21 @@ async function generateClientPdfBase64(
     const wrapped = doc.splitTextToSize(sanitizePdfText(body), maxWidth);
     doc.text(wrapped, margin, y);
   }
+
+  const cleanLogicalPath = stripZencExt(notePath);
+  const folder = cleanLogicalPath.includes('/')
+    ? cleanLogicalPath.slice(0, cleanLogicalPath.lastIndexOf('/'))
+    : '';
+  applyPdfHeadersAndFooters(
+    doc,
+    pdfSettings,
+    {
+      title,
+      date: new Date().toLocaleDateString(),
+      folder,
+    },
+    margins.left
+  );
 
   const dataUri = doc.output('datauristring');
   const commaIdx = dataUri.indexOf(',');

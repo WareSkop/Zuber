@@ -8,7 +8,7 @@ Zuber's Markdown editor is powered by **CodeMirror 6** and designed around a sin
 
 You can switch between three complementary views using the mode toggle in the top toolbar (or via the Command Palette `Ctrl+P`):
 
-- **Live-Preview Mode (`live` — Desktop Default):** Renders headings (`#`–`######`), bold/italic/highlights (`==text==`), inline code, task checkboxes (`- [ ]` / `- [x]`), callouts, Markdown tables, Wiki-links (`[[Note]]`), tags (`#tag`), images, Mermaid diagrams, HTML previews, and embedded Bases/Canvases directly inline. Whenever your cursor enters a line, that line reveals its underlying Markdown syntax for effortless editing.
+- **Live-Preview Mode (`live` — Desktop Default):** Renders headings (`#`–`######`), bold/italic/highlights (`==text==`), inline code pills, nested bullet lists (`•`, `◦`, `▪` with clean hanging indentation), task checkboxes (`- [ ]` / `- [x]`), callouts, Markdown tables, Wiki-links (`[[Note]]`), tags (`#tag`), images, Mermaid diagrams, HTML previews, and embedded Bases/Canvases directly inline—with visual and typographic parity to Reading Mode. Whenever your cursor enters a line, that line reveals its underlying Markdown syntax for effortless editing.
 - **Reading Mode (`reading` — Mobile Default):** Renders the entire note as clean, read-only HTML sanitized with `DOMPurify`. Task checkboxes remain clickable, and Wiki-links, tags, Mermaid diagrams, and live Base/Canvas embeds are fully interactive.
 - **Source Mode (`source`):** Displays the complete raw Markdown document, including the `---` YAML frontmatter header at the top, for power users who want direct raw-text control.
 
@@ -73,8 +73,10 @@ Click any embedded image in Live-Preview mode to reveal corner resize handles an
 - **Align:** Left, Center, Right, or Inline.
 - **Remove from Note:** Click the trash icon in the floating image toolbar to remove the embed tag from the note without deleting the underlying attachment file from your vault.
 
-### Quick Timestamp Shortcut
-Press **`Ctrl+.`** (`Cmd+.` on macOS) anywhere in the editor—or run **Insert Timestamp** from the Command Palette—to insert the current local date and time (`YYYY-MM-DD HH:mm:ss`).
+### Quick Timestamp Shortcut & Editor Right-Click Context Menu
+- Press **`Ctrl+.`** (`Cmd+.` on macOS) anywhere in the editor—or run **Insert Timestamp** from the Command Palette—to insert the current local date and time (`YYYY-MM-DD HH:mm:ss`).
+- Right-click anywhere in the editor for standard clipboard actions (**Cut**, **Copy**, and **Paste** — including automatic clipboard image upload as `![[...]]`), **New Canvas**, and **Insert Picture**.
+- Highlight any text and right-click → **Link to File…** (or press **`Ctrl+K`** / **`Cmd+K`** while text is selected) to open a searchable file picker covering all vault notes, canvases, PDFs, and images. Selecting a file replaces your selection with `[[Target]]` (or `[[Target|Selected Text]]` when the text differs).
 
 ---
 
@@ -133,7 +135,8 @@ Press **`Alt+Z`** to hide all sidebars, topbars, and surrounding chrome so you c
 
 ## 7. Client-Side PDF Export & Batch `.zip` Downloads
 
-- **Export any Markdown note as PDF:** Click the **Export as PDF** icon in the editor toolbar/topbar, or right-click any `.md` note in the File Tree and choose **Export as PDF…**. Zuber switches cleanly to a light, ink-friendly print stylesheet (hiding sidebars, toolbars, and YAML frontmatter), converts embedded PDFs into attachment callout cards, and honors manual page breaks via `<!-- pagebreak -->`.
+- **Export any Markdown note as PDF:** Click the **Export as PDF** icon in the editor toolbar/topbar, or right-click any `.md` note in the File Tree and choose **Export as PDF…**. Zuber switches cleanly to a light, ink-friendly print stylesheet (hiding sidebars, toolbars, browser URL headers, and YAML frontmatter), converts embedded PDFs into attachment callout cards, and honors manual page breaks via `<!-- pagebreak -->`.
+- **Configurable PDF Headers & Footers:** Open **Settings → Editor & Files → PDF Export (Header & Footer)** to toggle suppression of default browser print headers/URLs (enabled by default) and customize **Left / Center / Right** header and footer templates using `{{title}}`, `{{date}}`, `{{folder}}`, `{{page}}`, and `{{pages}}`. The exact same header and footer configuration is applied to both **Browser Print PDF** and **Mail-PDF** email attachments.
 - **Download multiple selected items as `.zip`:** Select multiple files or folders using `Ctrl+Click` / `Shift+Click` in the File Tree, right-click, and click **Download Selection (.zip) (N)**.
 
 ---

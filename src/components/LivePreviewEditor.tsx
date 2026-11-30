@@ -35,11 +35,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { api } from '../api';
 import { syncEngine } from '../sync/syncEngine';
 import { useTranslation } from '../i18n';
-import { Target, Image, Workflow } from 'lucide-react';
+import { Target, Image, Workflow, Scissors, Copy, ClipboardPaste, Link2 } from 'lucide-react';
 import { WorkflowCanvasIcon } from './canvas/WorkflowCanvasIcon';
 import { CanvasEmbedWidget } from './canvas/CanvasEmbedWidget';
 import { BaseEmbedWidget } from './base/BaseEmbedWidget';
 import { BaseView } from './BaseView';
+import { LinkFileModal, type LinkableVaultFile } from './LinkFileModal';
+import { formatWikiLinkWithSelection } from '../utils/wikiLinkUtils';
 import { renderReadingHtml } from '../utils/readingMode';
 import { routeExternalLinkClick } from '../utils/researchLinkUtils';
 import {
@@ -274,6 +276,7 @@ export interface LivePreviewEditorProps {
   rawContent: string;
   mode: EditorMode;
   allNotes: { path: string; name: string; basename: string; isSendTarget?: boolean }[];
+  allFiles?: LinkableVaultFile[];
   allTags: string[];
   scrollToLine?: number | null;
   onChangeBody: (newBody: string) => void;
@@ -1251,6 +1254,25 @@ class CheckboxWidget extends WidgetType {
       });
     });
     return input;
+  }
+}
+
+class BulletWidget extends WidgetType {
+  constructor(readonly indentLevel: number = 0) {
+    super();
+  }
+
+  eq(other: BulletWidget) {
+    return other.indentLevel === this.indentLevel;
+  }
+
+  toDOM() {
+    const span = document.createElement('span');
+    const visualLevel = Math.min(Math.max(0, this.indentLevel), 2);
+    span.className = `cm-lp-bullet-widget cm-lp-bullet-level-${visualLevel}`;
+    span.setAttribute('aria-hidden', 'true');
+    span.textContent = visualLevel === 0 ? '•' : visualLevel === 1 ? '◦' : '▪';
+    return span;
   }
 }
 
@@ -2344,6 +2366,7 @@ function buildLivePreviewDecorations(
     // Collect inline decorations for this line and sort by position
     const inlineDecos: { from: number; to: number; deco: Decoration }[] = [];
     let hasEmbedWidgetOnLine = false;
+    let bulletIndentLevel: number | null = null;
 
     // 1. Task list checkbox: - [ ] or - [x]
     const taskMatch = text.match(/^(\s*)([-*+]\s+)(\[[ xX]\])(\s*)/);
@@ -2365,6 +2388,26 @@ function buildLivePreviewDecorations(
           widget: new CheckboxWidget(isChecked, bracketPos, indentSpaces),
         }),
       });
+    } else {
+      // 1b. Unordered bullet list: - item, * item, + item (excluding task lists)
+      const bulletMatch = text.match(/^(\s*)([-*+])(\s+)/);
+      if (bulletMatch) {
+        const leadingWhitespace = bulletMatch[1];
+        let tabs = 0;
+        let spaces = 0;
+        for (const ch of leadingWhitespace) {
+          if (ch === '\t') tabs += 1;
+          else if (ch === ' ') spaces += 1;
+        }
+        bulletIndentLevel = tabs + Math.floor(spaces / 2);
+        inlineDecos.push({
+          from: line.from,
+          to: line.from + bulletMatch[0].length,
+          deco: Decoration.replace({
+            widget: new BulletWidget(bulletIndentLevel),
+          }),
+        });
+      }
     }
 
     // 2. Embeds ![[Target|Alt]] and WikiLinks [[Target|Alias]]
@@ -2566,6 +2609,18 @@ function buildLivePreviewDecorations(
       }
     }
 
+    // Add line decorations (must precede inline decorations at line.from)
+    if (bulletIndentLevel !== null) {
+      builder.add(
+        line.from,
+        line.from,
+        Decoration.line({
+          class: 'cm-lp-bullet-line',
+          attributes: { style: `--cm-list-indent: ${bulletIndentLevel}` },
+        })
+      );
+    }
+
     // Add embed line decoration if line contains an embed widget so CodeMirror adds zero excess line-height/padding gap
     if (hasEmbedWidgetOnLine) {
       builder.add(
@@ -2620,6 +2675,15 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
   const [newCanvasModalOpen, setNewCanvasModalOpen] = useState(false);
   const [newCanvasName, setNewCanvasName] = useState('');
   const [newCanvasInsertPos, setNewCanvasInsertPos] = useState<number | null>(null);
+  const [linkFileSelection, setLinkFileSelection] = useState<{
+    from: number;
+    to: number;
+    text: string;
+  } | null>(null);
+  const linkableFiles = useMemo<LinkableVaultFile[]>(
+    () => (props.allFiles && props.allFiles.length > 0 ? props.allFiles : allNotes),
+    [props.allFiles, allNotes]
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeClickPosRef = useRef<number | null>(null);
   const pendingEditTapRef = useRef<{ x: number; y: number; textSnippet: string } | null>(null);
@@ -3758,7 +3822,21 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
           { key: 'Mod-Shift-c', run: () => { insertCodeBlock(); return true; } },
           { key: 'Mod-Shift-l', run: () => { insertTask(); return true; } },
           { key: 'Alt-Shift-t', run: () => { insertTable(); return true; } },
-          { key: 'Mod-k', run: () => { insertWikiLink(); return true; } },
+          {
+            key: 'Mod-k',
+            run: (view) => {
+              const sel = view.state.selection.main;
+              if (!sel.empty) {
+                const text = view.state.sliceDoc(sel.from, sel.to);
+                if (text.trim()) {
+                  setLinkFileSelection({ from: sel.from, to: sel.to, text });
+                  return true;
+                }
+              }
+              insertWikiLink();
+              return true;
+            },
+          },
           ...defaultKeymap,
           ...historyKeymap,
           indentWithTab,
@@ -4306,6 +4384,148 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
     return false;
   };
 
+  const handleContextCut = async () => {
+    setEditorContextMenu(null);
+    const view = viewRef.current;
+    if (!view) return;
+    const sel = view.state.selection.main;
+    if (sel.empty) return;
+    const selectedText = view.state.sliceDoc(sel.from, sel.to);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(selectedText);
+      }
+    } catch {
+      // Fallback if clipboard API is unavailable
+    }
+    view.dispatch({
+      changes: { from: sel.from, to: sel.to, insert: '' },
+      selection: { anchor: sel.from },
+    });
+    view.focus();
+  };
+
+  const handleContextCopy = async () => {
+    setEditorContextMenu(null);
+    const view = viewRef.current;
+    let selectedText = '';
+    if (view) {
+      const sel = view.state.selection.main;
+      if (sel.empty) return;
+      selectedText = view.state.sliceDoc(sel.from, sel.to);
+    } else if (typeof window !== 'undefined') {
+      selectedText = window.getSelection()?.toString() || '';
+    }
+    if (!selectedText) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(selectedText);
+      }
+    } catch {
+      // Ignore clipboard write errors
+    }
+    view?.focus();
+  };
+
+  const handleContextPaste = async () => {
+    const clickPos = editorContextMenu?.clickPos ?? activeClickPosRef.current;
+    setEditorContextMenu(null);
+    const view = viewRef.current;
+    if (!view) return;
+
+    const sel = view.state.selection.main;
+    const insertFrom = !sel.empty
+      ? sel.from
+      : Math.max(0, Math.min(clickPos ?? sel.head, view.state.doc.length));
+    const insertTo = !sel.empty ? sel.to : insertFrom;
+
+    // 1. Check for image in clipboard first
+    if (typeof navigator.clipboard?.read === 'function') {
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find((tp) => tp.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const ext = imgType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+            const imageFile = new File([blob], `pasted-image-${Date.now()}.${ext}`, {
+              type: imgType,
+            });
+            let embedTag: string;
+            if (callbacksRef.current.onUploadAttachment) {
+              embedTag = await callbacksRef.current.onUploadAttachment(imageFile);
+            } else {
+              const res = await api.uploadAttachment(
+                imageFile,
+                'attachments',
+                callbacksRef.current.notePath
+              );
+              embedTag = res.wikiEmbed || (res.path ? `![[${res.path}]]` : `![[${res.name}]]`);
+            }
+            const curDocLen = view.state.doc.length;
+            const safeFrom = Math.max(0, Math.min(insertFrom, curDocLen));
+            const safeTo = Math.max(safeFrom, Math.min(insertTo, curDocLen));
+            view.dispatch({
+              changes: { from: safeFrom, to: safeTo, insert: embedTag },
+              selection: { anchor: safeFrom + embedTag.length },
+            });
+            view.focus();
+            return;
+          }
+        }
+      } catch {
+        // Fallback to readText below
+      }
+    }
+
+    // 2. Fallback to plain text paste
+    if (typeof navigator.clipboard?.readText === 'function') {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          const curDocLen = view.state.doc.length;
+          const safeFrom = Math.max(0, Math.min(insertFrom, curDocLen));
+          const safeTo = Math.max(safeFrom, Math.min(insertTo, curDocLen));
+          view.dispatch({
+            changes: { from: safeFrom, to: safeTo, insert: text },
+            selection: { anchor: safeFrom + text.length },
+          });
+          view.focus();
+        }
+      } catch {
+        // Clipboard permission denied or unsupported
+      }
+    }
+  };
+
+  const handleOpenLinkFileModal = () => {
+    setEditorContextMenu(null);
+    const view = viewRef.current;
+    if (!view) return;
+    const sel = view.state.selection.main;
+    if (sel.empty) return;
+    const text = view.state.sliceDoc(sel.from, sel.to);
+    setLinkFileSelection({ from: sel.from, to: sel.to, text });
+  };
+
+  const handleSelectLinkFile = (file: LinkableVaultFile) => {
+    const sel = linkFileSelection;
+    setLinkFileSelection(null);
+    const view = viewRef.current;
+    if (!view || !sel) return;
+    const wikiLink = formatWikiLinkWithSelection(file.path, sel.text, linkableFiles);
+    const safeFrom = Math.max(0, Math.min(sel.from, view.state.doc.length));
+    const safeTo = Math.max(safeFrom, Math.min(sel.to, view.state.doc.length));
+    view.dispatch({
+      changes: { from: safeFrom, to: safeTo, insert: wikiLink },
+      selection: { anchor: safeFrom + wikiLink.length },
+    });
+    view.focus();
+  };
+
+  const hasSel = hasSelectedText();
+  const isEditable = mode !== 'reading' && Boolean(viewRef.current);
+
   const contextMenuElement = editorContextMenu && (
     <div
       ref={editorContextMenuRef}
@@ -4318,6 +4538,49 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
       }}
       onMouseDown={(e) => e.stopPropagation()}
     >
+      <button
+        type="button"
+        className="editor-context-item"
+        disabled={!hasSel || !isEditable}
+        onClick={handleContextCut}
+      >
+        <Scissors size={15} />
+        <span>{t('editor.cut') || 'Cut'}</span>
+      </button>
+
+      <button
+        type="button"
+        className="editor-context-item"
+        disabled={!hasSel}
+        onClick={handleContextCopy}
+      >
+        <Copy size={15} />
+        <span>{t('editor.copy') || 'Copy'}</span>
+      </button>
+
+      <button
+        type="button"
+        className="editor-context-item"
+        disabled={!isEditable}
+        onClick={handleContextPaste}
+      >
+        <ClipboardPaste size={15} />
+        <span>{t('editor.paste') || 'Paste'}</span>
+      </button>
+
+      <div className="editor-context-divider" />
+
+      {hasSel && isEditable && (
+        <button
+          type="button"
+          className="editor-context-item"
+          onClick={handleOpenLinkFileModal}
+        >
+          <Link2 size={15} />
+          <span>{t('editor.linkToFile') || 'Link to File…'}</span>
+        </button>
+      )}
+
       <button
         type="button"
         className="editor-context-item"
@@ -4336,7 +4599,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
         <span>{t('editor.insertPicture') || 'Bild einfügen'}</span>
       </button>
 
-      {hasSelectedText() && callbacksRef.current.onSendToTargetNote && (
+      {hasSel && callbacksRef.current.onSendToTargetNote && (
         <button
           type="button"
           className="editor-context-item"
@@ -4350,6 +4613,19 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
         </button>
       )}
     </div>
+  );
+
+  const linkFileModalElement = (
+    <LinkFileModal
+      isOpen={Boolean(linkFileSelection)}
+      selectedText={linkFileSelection?.text || ''}
+      files={linkableFiles}
+      onSelect={handleSelectLinkFile}
+      onClose={() => {
+        setLinkFileSelection(null);
+        viewRef.current?.focus();
+      }}
+    />
   );
 
   const canvasModalElement = newCanvasModalOpen && (
@@ -4580,6 +4856,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
     <div ref={editorContainerRef} className="codemirror-editor-wrapper">
       {contextMenuElement}
       {canvasModalElement}
+      {linkFileModalElement}
       {hiddenFileInput}
     </div>
   );

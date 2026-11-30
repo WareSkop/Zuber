@@ -75,6 +75,11 @@ import {
   applyFontSettingsToDOM,
   type FontSettings,
 } from '../fontSettings';
+import {
+  getPdfExportSettings,
+  savePdfExportSettings,
+  type PdfExportSettings,
+} from '../utils/pdfExport';
 
 export type SettingsTab = 'appearance' | 'editor' | 'security' | 'servers' | 'sync' | 'git' | 'email' | 'logs';
 
@@ -233,6 +238,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Font settings state
   const [fontSettings, setFontSettings] = useState<FontSettings>(getFontSettings);
+
+  // PDF Export (Header & Footer) settings state
+  const [pdfExportSettings, setPdfExportSettingsState] = useState<PdfExportSettings>(getPdfExportSettings);
+
+  const updatePdfExportSettings = (patch: Partial<PdfExportSettings>) => {
+    const next = savePdfExportSettings(patch);
+    setPdfExportSettingsState(next);
+  };
 
   const updateFontSettings = (updater: (prev: FontSettings) => FontSettings) => {
     setFontSettings((prev) => {
@@ -1265,6 +1278,220 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {t('settings.mobileReadingDefault', 'Open notes in Reading Mode on mobile')}
                   </span>
                 </label>
+              </div>
+
+              {/* PDF Export (Header & Footer) */}
+              <div
+                style={{
+                  background: 'var(--bg-secondary)',
+                  padding: '16px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  marginBottom: '20px',
+                }}
+              >
+                <h4 style={{ margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <FileText size={18} style={{ color: 'var(--accent-primary)' }} />
+                  <span>{t('settings.pdfExportHeading')}</span>
+                </h4>
+                <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: 'var(--text-muted)' }}>
+                  {t('settings.pdfExportDesc')}
+                </p>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    cursor: 'pointer',
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    color: 'var(--text-primary)',
+                    marginBottom: '16px',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={pdfExportSettings.hideBrowserChrome}
+                    onChange={(e) => updatePdfExportSettings({ hideBrowserChrome: e.target.checked })}
+                  />
+                  <span>{t('settings.pdfHideBrowserChrome')}</span>
+                </label>
+
+                <div style={{ marginBottom: '14px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                    {t('settings.pdfHeaderSection')}
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                      gap: '10px',
+                    }}
+                  >
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                        {t('settings.pdfHeaderLeft')}
+                      </label>
+                      <input
+                        type="text"
+                        value={pdfExportSettings.headerLeft}
+                        onChange={(e) => updatePdfExportSettings({ headerLeft: e.target.value })}
+                        placeholder="{{title}}"
+                        style={{
+                          width: '100%',
+                          padding: '6px 9px',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-color)',
+                          background: 'var(--bg-primary)',
+                          color: 'var(--text-primary)',
+                          fontSize: '12.5px',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                        {t('settings.pdfHeaderCenter')}
+                      </label>
+                      <input
+                        type="text"
+                        value={pdfExportSettings.headerCenter}
+                        onChange={(e) => updatePdfExportSettings({ headerCenter: e.target.value })}
+                        placeholder="{{folder}}"
+                        style={{
+                          width: '100%',
+                          padding: '6px 9px',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-color)',
+                          background: 'var(--bg-primary)',
+                          color: 'var(--text-primary)',
+                          fontSize: '12.5px',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                        {t('settings.pdfHeaderRight')}
+                      </label>
+                      <input
+                        type="text"
+                        value={pdfExportSettings.headerRight}
+                        onChange={(e) => updatePdfExportSettings({ headerRight: e.target.value })}
+                        placeholder="{{date}}"
+                        style={{
+                          width: '100%',
+                          padding: '6px 9px',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-color)',
+                          background: 'var(--bg-primary)',
+                          color: 'var(--text-primary)',
+                          fontSize: '12.5px',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ marginBottom: '14px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                    {t('settings.pdfFooterSection')}
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                      gap: '10px',
+                    }}
+                  >
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                        {t('settings.pdfFooterLeft')}
+                      </label>
+                      <input
+                        type="text"
+                        value={pdfExportSettings.footerLeft}
+                        onChange={(e) => updatePdfExportSettings({ footerLeft: e.target.value })}
+                        placeholder=""
+                        style={{
+                          width: '100%',
+                          padding: '6px 9px',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-color)',
+                          background: 'var(--bg-primary)',
+                          color: 'var(--text-primary)',
+                          fontSize: '12.5px',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                        {t('settings.pdfFooterCenter')}
+                      </label>
+                      <input
+                        type="text"
+                        value={pdfExportSettings.footerCenter}
+                        onChange={(e) => updatePdfExportSettings({ footerCenter: e.target.value })}
+                        placeholder=""
+                        style={{
+                          width: '100%',
+                          padding: '6px 9px',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-color)',
+                          background: 'var(--bg-primary)',
+                          color: 'var(--text-primary)',
+                          fontSize: '12.5px',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                        {t('settings.pdfFooterRight')}
+                      </label>
+                      <input
+                        type="text"
+                        value={pdfExportSettings.footerRight}
+                        onChange={(e) => updatePdfExportSettings({ footerRight: e.target.value })}
+                        placeholder="{{page}} / {{pages}}"
+                        style={{
+                          width: '100%',
+                          padding: '6px 9px',
+                          borderRadius: '6px',
+                          border: '1px solid var(--border-color)',
+                          background: 'var(--bg-primary)',
+                          color: 'var(--text-primary)',
+                          fontSize: '12.5px',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    fontSize: '11.5px',
+                    color: 'var(--text-muted)',
+                    background: 'var(--bg-primary)',
+                    border: '1px solid var(--border-subtle, var(--border-color))',
+                    borderRadius: '6px',
+                    padding: '8px 10px',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  <strong style={{ color: 'var(--text-secondary)' }}>
+                    {t('settings.pdfPlaceholdersTitle')}
+                  </strong>{' '}
+                  <code>{'{{title}}'}</code> ({t('settings.pdfPlaceholderTitleDesc')}),{' '}
+                  <code>{'{{date}}'}</code> ({t('settings.pdfPlaceholderDateDesc')}),{' '}
+                  <code>{'{{folder}}'}</code> ({t('settings.pdfPlaceholderFolderDesc')}),{' '}
+                  <code>{'{{page}}'}</code> ({t('settings.pdfPlaceholderPageDesc')}),{' '}
+                  <code>{'{{pages}}'}</code> ({t('settings.pdfPlaceholderPagesDesc')}).
+                </div>
               </div>
 
               {/* Font Sizes Matrix */}

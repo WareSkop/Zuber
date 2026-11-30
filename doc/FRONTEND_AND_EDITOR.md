@@ -1319,3 +1319,20 @@ Bei geöffneter Rechercheansicht (`isResearchOpen === true`) werden externe `htt
   - Markierter Text im Web-Reader, PDF-Text-Layer (`data-pdf-page`) oder in Lese-Notizen von `ResearchPane` setzt bei `dragstart` neben `text/plain` das strukturierte Payload `application/x-zuber-quote` (`ZUBER_QUOTE_MIME`: `{ text, url, title, page, isInternal }`).
   - `LivePreviewEditor` berechnet beim `drop` die exakte Einfügeposition via `view.posAtCoords({ x, y })`, formatiert über `formatQuoteMarkdown()` + `wrapQuoteForInsertion()` einen mehrzeiligen Blockquote samt klickbarer Quellenzeile (`> — [Titel (S. N)](URL)`) und fügt ihn mit sauberen Leerzeilen davor/danach ein.
   - Alternativ (Touch/Trackpad) blendet `ResearchPane` beim Markieren von Text das schwebende Mini-Popover **„Als Zitat einfügen ↵“** (`.research-quote-popover`) ein, das dasselbe Zitat über `editorRef.current.insertMarkdownBlock()` am aktuellen Editor-Cursor einfügt.
+
+---
+
+## 41. Live-Preview/Reading Visuelle Parität, Konfigurierbare PDF-Kopf-/Fußzeilen & Editor-Kontextmenü
+
+- **Visuelle & typografische Parität (`src/styles.css`, `LivePreviewEditor.tsx`):**
+  - Alle Überschriftenstufen (`H1`–`H6`) in Live-Preview (`.cm-lp-h1`..`.cm-lp-h6`), Lesemodus (`.reading-view-container h1..h6`, `.reading-view-content h1..h6`) und Research-Pane (`.markdown-rendered h1..h6`) verwenden einheitlich `var(--text-primary)` mit identischen Schriftgrößen und kompakten vertikalen Abständen ohne Layout-Sprünge beim Moduswechsel.
+  - `.cm-content` und `.reading-view-content` teilen exakt dieselbe `font-family`, `font-size: var(--km-font-size-editor, 16px)` und `line-height: 1.68`.
+  - Inline-Code (`.cm-lp-inline-code` und `code:not(pre code)`) nutzt in beiden Modi eine identische getönte Pill-Box (`var(--bg-tertiary)`) mit primärer Textfarbe (`var(--text-primary)`).
+  - Ungeordnete Aufzählungen (`-`, `*`, `+`, außer Aufgabenlisten `- [ ]`) werden im Live-Preview außerhalb der aktiven Cursorzeile per `BulletWidget` (`•`, `◦`, `▪` nach Einrückungsebene) und hängender Einrückung (`.cm-lp-bullet-line` mit `--cm-list-indent`) gerendert.
+- **Konfigurierbare PDF-Kopf- & Fußzeilen (`src/utils/pdfExport.ts`, `SettingsModal.tsx`, `App.tsx`, `SendEmailModal.tsx`):**
+  - Unter *Einstellungen → Editor & Dateien → PDF-Export (Kopf- & Fußzeile)* (`zuber_pdf_export_settings` in `localStorage`) lassen sich das Unterdrücken der Browser-URL/Standard-Druck-Kopfzeilen (`hideBrowserChrome`, Standard `true`) sowie jeweils drei Felder (**Links**, **Mitte**, **Rechts**) für Kopf- und Fußzeile mit Platzhaltern (`{{title}}`, `{{date}}`, `{{folder}}`, `{{page}}`, `{{pages}}`) konfigurieren.
+  - Der Browser-PDF-Druck (`App.tsx`) injiziert dynamisch `@media print` `@page`-Regeln (`buildPrintPageStyleCss()` mit `counter(page)` / `counter(pages)` und `a[href]::after { content: none !important; }`) und bereinigt diese im `afterprint`-Handler.
+  - Der Mail-PDF-Export (`SendEmailModal.tsx`) reserviert automatisch sichere Seitenränder (`getPdfContentMargins()`) und zeichnet Kopf- und Fußzeilen per `applyPdfHeadersAndFooters()` auf jede erzeugte PDF-Seite.
+- **Erweitertes Editor-Kontextmenü & „Mit Datei verlinken…“-Modal (`LivePreviewEditor.tsx`, `LinkFileModal.tsx`, `src/utils/wikiLinkUtils.ts`):**
+  - Am oberen Rand des Editor-Rechtsklick-Kontextmenüs stehen **Ausschneiden**, **Kopieren** (aktiv bei Textauswahl) und **Einfügen** (inkl. automatischer Bild-Upload-Erkennung über `navigator.clipboard.read()` sowie Text-Fallback über `readText()`).
+  - Bei markiertem Text erscheint **„Mit Datei verlinken…“** (auch via `Mod-k` bei aktiver Auswahl) und öffnet `LinkFileModal` mit autofokussierter Suche über alle Vault-Dateien (`.md`, `.canvas`, `.base`, `.pdf`, Bilder) inkl. Tastaturnavigation (`↑`/`↓`/`Enter`/`Esc`). `formatWikiLinkWithSelection()` erzeugt den kürzesten eindeutigen Wiki-Link (`[[Target]]` bei Namensgleichheit oder `[[Target|Markierter Text]]` als Alias).

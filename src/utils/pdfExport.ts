@@ -1,6 +1,293 @@
 import html2canvas from 'html2canvas';
+import type { jsPDF } from 'jspdf';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+export interface PdfExportSettings {
+  hideBrowserChrome: boolean;
+  headerLeft: string;
+  headerCenter: string;
+  headerRight: string;
+  footerLeft: string;
+  footerCenter: string;
+  footerRight: string;
+}
+
+export const PDF_EXPORT_SETTINGS_KEY = 'zuber_pdf_export_settings';
+
+export const DEFAULT_PDF_EXPORT_SETTINGS: PdfExportSettings = {
+  hideBrowserChrome: true,
+  headerLeft: '',
+  headerCenter: '',
+  headerRight: '',
+  footerLeft: '',
+  footerCenter: '',
+  footerRight: '',
+};
+
+export function getPdfExportSettings(): PdfExportSettings {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return { ...DEFAULT_PDF_EXPORT_SETTINGS };
+    }
+    const raw = localStorage.getItem(PDF_EXPORT_SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_PDF_EXPORT_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<PdfExportSettings>;
+    return {
+      hideBrowserChrome:
+        typeof parsed.hideBrowserChrome === 'boolean'
+          ? parsed.hideBrowserChrome
+          : DEFAULT_PDF_EXPORT_SETTINGS.hideBrowserChrome,
+      headerLeft: typeof parsed.headerLeft === 'string' ? parsed.headerLeft : '',
+      headerCenter: typeof parsed.headerCenter === 'string' ? parsed.headerCenter : '',
+      headerRight: typeof parsed.headerRight === 'string' ? parsed.headerRight : '',
+      footerLeft: typeof parsed.footerLeft === 'string' ? parsed.footerLeft : '',
+      footerCenter: typeof parsed.footerCenter === 'string' ? parsed.footerCenter : '',
+      footerRight: typeof parsed.footerRight === 'string' ? parsed.footerRight : '',
+    };
+  } catch {
+    return { ...DEFAULT_PDF_EXPORT_SETTINGS };
+  }
+}
+
+export function savePdfExportSettings(
+  patch: Partial<PdfExportSettings>
+): PdfExportSettings {
+  const next: PdfExportSettings = {
+    ...getPdfExportSettings(),
+    ...patch,
+  };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PDF_EXPORT_SETTINGS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+  return next;
+}
+
+export function hasCustomPdfHeader(settings: PdfExportSettings): boolean {
+  return Boolean(
+    settings.headerLeft.trim() ||
+      settings.headerCenter.trim() ||
+      settings.headerRight.trim()
+  );
+}
+
+export function hasCustomPdfFooter(settings: PdfExportSettings): boolean {
+  return Boolean(
+    settings.footerLeft.trim() ||
+      settings.footerCenter.trim() ||
+      settings.footerRight.trim()
+  );
+}
+
+export interface PdfPlaceholderContext {
+  title: string;
+  date?: string;
+  folder?: string;
+  page?: number;
+  pages?: number;
+}
+
+/**
+ * Replaces supported PDF header/footer placeholders ({{title}}, {{date}},
+ * {{folder}}, {{page}}, {{pages}}) with concrete values.
+ */
+export function interpolatePdfTemplate(
+  template: string,
+  context: PdfPlaceholderContext
+): string {
+  if (!template) return '';
+  const dateStr = context.date ?? new Date().toLocaleDateString();
+  const folderStr = context.folder ?? '';
+  return template
+    .replace(/\{\{\s*title\s*\}\}/gi, context.title ?? '')
+    .replace(/\{\{\s*date\s*\}\}/gi, dateStr)
+    .replace(/\{\{\s*folder\s*\}\}/gi, folderStr)
+    .replace(
+      /\{\{\s*page\s*\}\}/gi,
+      context.page !== undefined ? String(context.page) : ''
+    )
+    .replace(
+      /\{\{\s*pages\s*\}\}/gi,
+      context.pages !== undefined ? String(context.pages) : ''
+    );
+}
+
+function escapeCssContentString(val: string): string {
+  return val
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r?\n/g, ' ');
+}
+
+/**
+ * Converts a header/footer template into a CSS `content:` value for `@page`
+ * margin boxes, translating {{page}} and {{pages}} into native CSS print
+ * counters `counter(page)` and `counter(pages)`.
+ */
+export function buildCssPageContentValue(
+  template: string,
+  context: Omit<PdfPlaceholderContext, 'page' | 'pages'>
+): string {
+  const trimmed = (template || '').trim();
+  if (!trimmed) return 'none';
+
+  const dateStr = context.date ?? new Date().toLocaleDateString();
+  const folderStr = context.folder ?? '';
+  const withStatic = trimmed
+    .replace(/\{\{\s*title\s*\}\}/gi, context.title ?? '')
+    .replace(/\{\{\s*date\s*\}\}/gi, dateStr)
+    .replace(/\{\{\s*folder\s*\}\}/gi, folderStr);
+
+  const tokenRegex = /\{\{\s*(page|pages)\s*\}\}/gi;
+  const parts: string[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRegex.exec(withStatic)) !== null) {
+    if (match.index > lastIndex) {
+      const literal = withStatic.slice(lastIndex, match.index);
+      parts.push(`"${escapeCssContentString(literal)}"`);
+    }
+    const kind = match[1].toLowerCase();
+    parts.push(kind === 'pages' ? 'counter(pages)' : 'counter(page)');
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < withStatic.length) {
+    parts.push(`"${escapeCssContentString(withStatic.slice(lastIndex))}"`);
+  }
+
+  return parts.length > 0 ? parts.join(' ') : 'none';
+}
+
+/**
+ * Generates a dynamic `@media print` CSS stylesheet applying the user's
+ * PDF header/footer settings and suppressing default browser print URLs/chrome.
+ */
+export function buildPrintPageStyleCss(
+  settings: PdfExportSettings,
+  context: Omit<PdfPlaceholderContext, 'page' | 'pages'>
+): string {
+  const hasHeader = hasCustomPdfHeader(settings);
+  const hasFooter = hasCustomPdfFooter(settings);
+
+  if (!settings.hideBrowserChrome && !hasHeader && !hasFooter) {
+    return '';
+  }
+
+  const marginTop = hasHeader ? '18mm' : '14mm';
+  const marginBottom = hasFooter ? '18mm' : '14mm';
+
+  const boxStyle =
+    "font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; font-size: 8.5pt; color: #4b5563; vertical-align: middle;";
+
+  const renderSlot = (slotName: string, template: string, forceClear: boolean): string => {
+    const contentVal = buildCssPageContentValue(template, context);
+    if (contentVal === 'none') {
+      return forceClear ? `@${slotName} { content: none; }` : '';
+    }
+    return `@${slotName} { content: ${contentVal}; ${boxStyle} }`;
+  };
+
+  const slots = [
+    renderSlot('top-left', settings.headerLeft, settings.hideBrowserChrome),
+    renderSlot('top-center', settings.headerCenter, settings.hideBrowserChrome),
+    renderSlot('top-right', settings.headerRight, settings.hideBrowserChrome),
+    renderSlot('bottom-left', settings.footerLeft, settings.hideBrowserChrome),
+    renderSlot('bottom-center', settings.footerCenter, settings.hideBrowserChrome),
+    renderSlot('bottom-right', settings.footerRight, settings.hideBrowserChrome),
+  ].filter(Boolean);
+
+  const linkRule = settings.hideBrowserChrome
+    ? 'a[href]::after { content: none !important; }'
+    : '';
+
+  return `@media print {
+  @page {
+    margin: ${marginTop} 12mm ${marginBottom} 12mm;
+    ${slots.join('\n    ')}
+  }
+  ${linkRule}
+}`;
+}
+
+export function getPdfContentMargins(settings: PdfExportSettings): {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+} {
+  return {
+    top: hasCustomPdfHeader(settings) ? 24 : 18,
+    bottom: hasCustomPdfFooter(settings) ? 24 : 18,
+    left: 18,
+    right: 18,
+  };
+}
+
+/**
+ * Draws configured Left/Center/Right headers and footers onto every page of a
+ * generated jsPDF document (used by Mail-PDF export).
+ */
+export function applyPdfHeadersAndFooters(
+  doc: jsPDF,
+  settings: PdfExportSettings,
+  context: Omit<PdfPlaceholderContext, 'page' | 'pages'>,
+  marginX = 18
+): void {
+  const hasHeader = hasCustomPdfHeader(settings);
+  const hasFooter = hasCustomPdfFooter(settings);
+  if (!hasHeader && !hasFooter) return;
+
+  const totalPages = doc.getNumberOfPages();
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    doc.setPage(pageNum);
+    const pageCtx: PdfPlaceholderContext = {
+      ...context,
+      page: pageNum,
+      pages: totalPages,
+    };
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+
+    if (hasHeader) {
+      const hLeft = sanitizePdfText(interpolatePdfTemplate(settings.headerLeft, pageCtx));
+      const hCenter = sanitizePdfText(interpolatePdfTemplate(settings.headerCenter, pageCtx));
+      const hRight = sanitizePdfText(interpolatePdfTemplate(settings.headerRight, pageCtx));
+
+      if (hLeft) doc.text(hLeft, marginX, 11, { align: 'left' });
+      if (hCenter) doc.text(hCenter, pageWidth / 2, 11, { align: 'center' });
+      if (hRight) doc.text(hRight, pageWidth - marginX, 11, { align: 'right' });
+
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.2);
+      doc.line(marginX, 14, pageWidth - marginX, 14);
+    }
+
+    if (hasFooter) {
+      const fLeft = sanitizePdfText(interpolatePdfTemplate(settings.footerLeft, pageCtx));
+      const fCenter = sanitizePdfText(interpolatePdfTemplate(settings.footerCenter, pageCtx));
+      const fRight = sanitizePdfText(interpolatePdfTemplate(settings.footerRight, pageCtx));
+
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.2);
+      doc.line(marginX, pageHeight - 14, pageWidth - marginX, pageHeight - 14);
+
+      if (fLeft) doc.text(fLeft, marginX, pageHeight - 9.5, { align: 'left' });
+      if (fCenter) doc.text(fCenter, pageWidth / 2, pageHeight - 9.5, { align: 'center' });
+      if (fRight) doc.text(fRight, pageWidth - marginX, pageHeight - 9.5, { align: 'right' });
+    }
+  }
+}
 
 function waitAnimationFrame(): Promise<void> {
   if (typeof requestAnimationFrame === 'function') {

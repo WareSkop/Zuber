@@ -45,3 +45,8 @@ Click any cell in the table below — the table **stays visually rendered** inst
 ## Print & PDF Export
 
 You can export any note cleanly to PDF via the **Export as PDF** toolbar button or the file tree context menu. Use `<!-- pagebreak -->` whenever you want to force a clean page break in printed output.
+
+- Configure custom **Left / Center / Right** PDF headers and footers under **Settings → Editor & Files → PDF Export (Header & Footer)** using placeholders such as `{{title}}`, `{{date}}`, `{{folder}}`, `{{page}}`, and `{{pages}}`.
+  - Default browser URL headers are suppressed automatically.
+    - The same settings apply to both Browser Print PDF and Mail-PDF attachments.
+- Tip: Highlight any text in the editor and right-click → **Link to File…** (or press `Ctrl+K`) to link directly to any note, canvas, PDF, or image in your vault (e.g., [[Welcome to Zuber|Home Note]]).
