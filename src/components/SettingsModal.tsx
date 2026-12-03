@@ -28,6 +28,7 @@ import {
   Share2,
   Bug,
   Mail,
+  Sparkles,
 } from 'lucide-react';
 import { version as appVersion } from '../../package.json';
 import {
@@ -47,6 +48,9 @@ import {
 } from '../utils/logExport';
 import { getAutoLockMinutes, setAutoLockMinutes } from '../crypto/unlockedFoldersStore';
 import type {
+  AiConfig,
+  AiProviderConfig,
+  AiProviderPreset,
   EmailConfig,
   FileTreeNode,
   VaultProfile,
@@ -81,7 +85,7 @@ import {
   type PdfExportSettings,
 } from '../utils/pdfExport';
 
-export type SettingsTab = 'appearance' | 'editor' | 'security' | 'servers' | 'sync' | 'git' | 'email' | 'logs';
+export type SettingsTab = 'appearance' | 'editor' | 'security' | 'servers' | 'sync' | 'git' | 'email' | 'ai' | 'logs';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -93,8 +97,40 @@ interface SettingsModalProps {
   isInstalledApp?: boolean;
   onFontSettingsChange?: (settings: FontSettings) => void;
   onEmailConfigChange?: (config: EmailConfig) => void;
+  onAiConfigChange?: (config: AiConfig) => void;
   initialTab?: SettingsTab;
 }
+
+const AI_PRESET_DEFAULTS: Record<
+  AiProviderPreset,
+  { baseUrl: string; isLocal: boolean; modelPlaceholder: string }
+> = {
+  ollama: {
+    baseUrl: 'http://localhost:11434/v1',
+    isLocal: true,
+    modelPlaceholder: 'llama3.2',
+  },
+  gemini: {
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    isLocal: false,
+    modelPlaceholder: 'gemini-2.5-flash',
+  },
+  openrouter: {
+    baseUrl: 'https://openrouter.ai/api/v1',
+    isLocal: false,
+    modelPlaceholder: 'google/gemini-2.5-flash',
+  },
+  openai: {
+    baseUrl: 'https://api.openai.com/v1',
+    isLocal: false,
+    modelPlaceholder: 'gpt-4o-mini',
+  },
+  custom: {
+    baseUrl: '',
+    isLocal: false,
+    modelPlaceholder: 'model-name',
+  },
+};
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
@@ -106,10 +142,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   isInstalledApp = false,
   onFontSettingsChange,
   onEmailConfigChange,
+  onAiConfigChange,
   initialTab,
 }) => {
   const { t, language, setLanguage } = useTranslation();
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || 'appearance');
+
+  // AI Configuration state
+  const [aiConfig, setAiConfig] = useState<AiConfig>({
+    enabled: false,
+    primary: {
+      enabled: true,
+      preset: 'ollama',
+      baseUrl: 'http://localhost:11434/v1',
+      apiKey: '',
+      hasApiKey: false,
+      model: 'llama3.2',
+      isLocal: true,
+      maxInputChars: 12000,
+    },
+    fallback: {
+      enabled: false,
+      preset: 'gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      apiKey: '',
+      hasApiKey: false,
+      model: 'gemini-2.5-flash',
+      isLocal: false,
+    },
+  });
+  const [aiSaving, setAiSaving] = useState(false);
+  const [aiMessage, setAiMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [aiTestState, setAiTestState] = useState<{
+    primary: { testing: boolean; result: { ok: boolean; text: string } | null };
+    fallback: { testing: boolean; result: { ok: boolean; text: string } | null };
+  }>({
+    primary: { testing: false, result: null },
+    fallback: { testing: false, result: null },
+  });
 
   // Email (SMTP & IMAP) state
   const [emailConfig, setEmailConfig] = useState<EmailConfig>({
@@ -356,6 +426,100 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return unsub;
     }
   }, [activeTab, fetchLogs]);
+
+  useEffect(() => {
+    if (isOpen && activeTab === 'ai') {
+      api
+        .getServerConfig()
+        .then((cfg) => {
+          if (cfg?.ai) {
+            setAiConfig({
+              enabled: Boolean(cfg.ai.enabled),
+              primary: { ...cfg.ai.primary, apiKey: '' },
+              fallback: { ...cfg.ai.fallback, apiKey: '' },
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  }, [isOpen, activeTab]);
+
+  const updateAiProviderField = (
+    target: 'primary' | 'fallback',
+    patch: Partial<AiProviderConfig>
+  ) => {
+    setAiConfig((prev) => ({
+      ...prev,
+      [target]: { ...prev[target], ...patch },
+    }));
+  };
+
+  const handleAiPresetChange = (target: 'primary' | 'fallback', preset: AiProviderPreset) => {
+    const presetDef = AI_PRESET_DEFAULTS[preset];
+    updateAiProviderField(target, {
+      preset,
+      ...(preset !== 'custom' ? { baseUrl: presetDef.baseUrl, isLocal: presetDef.isLocal } : {}),
+    });
+  };
+
+  const handleSaveAiConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAiSaving(true);
+    setAiMessage(null);
+    try {
+      const res = await api.updateAiConfig(aiConfig);
+      if (res?.ai) {
+        setAiConfig({
+          enabled: Boolean(res.ai.enabled),
+          primary: { ...res.ai.primary, apiKey: '' },
+          fallback: { ...res.ai.fallback, apiKey: '' },
+        });
+        onAiConfigChange?.(res.ai);
+      }
+      setAiMessage({ type: 'success', text: t('ai.savedSuccess', 'KI-Einstellungen gespeichert.') });
+    } catch (err: any) {
+      setAiMessage({
+        type: 'error',
+        text: err?.message || t('ai.saveError', 'Fehler beim Speichern der KI-Einstellungen.'),
+      });
+    } finally {
+      setAiSaving(false);
+    }
+  };
+
+  const handleTestAiProvider = async (target: 'primary' | 'fallback') => {
+    setAiTestState((prev) => ({
+      ...prev,
+      [target]: { testing: true, result: null },
+    }));
+    try {
+      const provider = aiConfig[target];
+      const res = await api.testAiConnection({ target, config: provider });
+      setAiTestState((prev) => ({
+        ...prev,
+        [target]: {
+          testing: false,
+          result: res.ok
+            ? {
+                ok: true,
+                text: t('ai.testSuccess', { ms: res.latencyMs ?? 0 }, `Verbunden (${res.latencyMs ?? 0} ms)`),
+              }
+            : {
+                ok: false,
+                text: res.error || t('ai.testFailed', 'Verbindung fehlgeschlagen'),
+              },
+        },
+      }));
+    } catch (err: any) {
+      setAiTestState((prev) => ({
+        ...prev,
+        [target]: {
+          testing: false,
+          result: { ok: false, text: err?.message || String(err) },
+        },
+      }));
+    }
+  };
 
   const handleLogLevelChange = async (newLevel: LogLevel) => {
     setLogLevelState(newLevel);
@@ -885,6 +1049,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
             <button
               type="button"
+              className={`settings-nav-item ${activeTab === 'ai' ? 'active' : ''}`}
+              onClick={() => setActiveTab('ai')}
+            >
+              <Sparkles size={16} />
+              <span>{t('ai.tabLabel', 'KI')}</span>
+            </button>
+            <button
+              type="button"
               className={`settings-nav-item ${activeTab === 'logs' ? 'active' : ''}`}
               onClick={() => setActiveTab('logs')}
             >
@@ -910,6 +1082,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {activeTab === 'sync' && t('settings.syncTitle')}
               {activeTab === 'git' && t('settings.gitTitle')}
               {activeTab === 'email' && t('email.tabTitle')}
+              {activeTab === 'ai' && t('ai.tabTitle', 'KI & Auszüge')}
             </h3>
             <button
               type="button"
@@ -2587,6 +2760,205 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <button type="submit" className="btn-primary" disabled={emailSaving}>
                   {emailSaving ? t('common.loading') : t('email.saveBtn')}
+                </button>
+              </form>
+            </div>
+          )}
+
+          {/* AI Excerpt Generation Tab */}
+          {activeTab === 'ai' && (
+            <div className="settings-section">
+              <div className="settings-section-header">
+                <h3>{t('ai.tabTitle', 'KI & Auszüge')}</h3>
+                <p className="settings-section-desc">
+                  {t(
+                    'ai.tabDesc',
+                    'OpenAI-kompatible KI-Integration mit Primär- und Fallback-Modell für automatische Frontmatter-Auszüge im Leerlauf sowie auf Abruf.'
+                  )}
+                </p>
+              </div>
+
+              <form onSubmit={handleSaveAiConfig} className="settings-form">
+                <div className="settings-card">
+                  <label className="settings-toggle-row">
+                    <input
+                      type="checkbox"
+                      checked={aiConfig.enabled}
+                      onChange={(e) =>
+                        setAiConfig((prev) => ({ ...prev, enabled: e.target.checked }))
+                      }
+                    />
+                    <span>{t('ai.enableMaster', 'KI-Auszugsgenerierung aktivieren')}</span>
+                  </label>
+                </div>
+
+                {(['primary', 'fallback'] as const).map((target) => {
+                  const provider = aiConfig[target];
+                  const testInfo = aiTestState[target];
+                  const presetMeta = AI_PRESET_DEFAULTS[provider.preset] || AI_PRESET_DEFAULTS.custom;
+
+                  return (
+                    <div key={target} className="settings-card ai-provider-card">
+                      <div className="settings-card-header">
+                        <h4>
+                          {target === 'primary'
+                            ? t('ai.primaryTitle', 'Primärmodell (Primary)')
+                            : t('ai.fallbackTitle', 'Fallback-Modell (Fallback)')}
+                        </h4>
+                        <label className="settings-toggle-row">
+                          <input
+                            type="checkbox"
+                            checked={provider.enabled}
+                            onChange={(e) =>
+                              updateAiProviderField(target, { enabled: e.target.checked })
+                            }
+                          />
+                          <span>{t('ai.providerEnabled', 'Aktiviert')}</span>
+                        </label>
+                      </div>
+
+                      <div className="settings-form-grid">
+                        <div className="settings-field">
+                          <label>{t('ai.presetLabel', 'Anbieter-Preset')}</label>
+                          <select
+                            className="settings-input"
+                            value={provider.preset}
+                            onChange={(e) =>
+                              handleAiPresetChange(target, e.target.value as AiProviderPreset)
+                            }
+                          >
+                            <option value="ollama">{t('ai.presetOllama', 'Ollama (Lokal)')}</option>
+                            <option value="gemini">{t('ai.presetGemini', 'Google Gemini')}</option>
+                            <option value="openrouter">{t('ai.presetOpenRouter', 'OpenRouter')}</option>
+                            <option value="openai">{t('ai.presetOpenAI', 'OpenAI')}</option>
+                            <option value="custom">{t('ai.presetCustom', 'Benutzerdefiniert (Custom)')}</option>
+                          </select>
+                        </div>
+
+                        <div className="settings-field">
+                          <label>{t('ai.modelLabel', 'Modell')}</label>
+                          <input
+                            type="text"
+                            className="settings-input"
+                            value={provider.model}
+                            placeholder={presetMeta.modelPlaceholder}
+                            onChange={(e) =>
+                              updateAiProviderField(target, { model: e.target.value })
+                            }
+                          />
+                        </div>
+
+                        <div className="settings-field settings-field-full">
+                          <label>{t('ai.baseUrlLabel', 'Base URL')}</label>
+                          <input
+                            type="url"
+                            className="settings-input"
+                            value={provider.baseUrl}
+                            placeholder="http://localhost:11434/v1"
+                            onChange={(e) =>
+                              updateAiProviderField(target, { baseUrl: e.target.value })
+                            }
+                          />
+                        </div>
+
+                        <div className="settings-field settings-field-full">
+                          <label>{t('ai.apiKeyLabel', 'API-Schlüssel (optional bei lokalem Server)')}</label>
+                          <input
+                            type="password"
+                            className="settings-input"
+                            value={provider.apiKey || ''}
+                            placeholder={
+                              provider.hasApiKey
+                                ? t('ai.apiKeyStoredPlaceholder', '•••••••• (gespeichert — leer lassen zum Beibehalten)')
+                                : t('ai.apiKeyPlaceholder', 'sk-...')
+                            }
+                            onChange={(e) =>
+                              updateAiProviderField(target, { apiKey: e.target.value })
+                            }
+                          />
+                        </div>
+
+                        {target === 'primary' && (
+                          <div className="settings-field">
+                            <label>{t('ai.maxInputCharsLabel', 'Max. Eingabezeichen (Fallback-Schwelle)')}</label>
+                            <input
+                              type="number"
+                              min={500}
+                              max={200000}
+                              className="settings-input"
+                              value={provider.maxInputChars ?? 12000}
+                              onChange={(e) =>
+                                updateAiProviderField(target, {
+                                  maxInputChars: Number(e.target.value) || undefined,
+                                })
+                              }
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <label className="settings-toggle-row" style={{ marginTop: '8px' }}>
+                        <input
+                          type="checkbox"
+                          checked={provider.isLocal}
+                          onChange={(e) =>
+                            updateAiProviderField(target, { isLocal: e.target.checked })
+                          }
+                        />
+                        <span>
+                          {t(
+                            'ai.isLocalLabel',
+                            'Lokaler Server (verschlüsselte .zenc-Ordner erlauben)'
+                          )}
+                        </span>
+                      </label>
+
+                      <div className="ai-provider-test-row">
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={testInfo.testing}
+                          onClick={() => void handleTestAiProvider(target)}
+                        >
+                          {testInfo.testing ? (
+                            <RefreshCw size={14} className="spin" />
+                          ) : (
+                            <Sparkles size={14} />
+                          )}
+                          <span>
+                            {testInfo.testing
+                              ? t('ai.testingConnection', 'Teste Verbindung…')
+                              : t('ai.testConnection', 'Verbindung testen')}
+                          </span>
+                        </button>
+
+                        {testInfo.result && (
+                          <span
+                            className={`ai-test-feedback ${
+                              testInfo.result.ok ? 'is-success' : 'is-error'
+                            }`}
+                          >
+                            {testInfo.result.ok ? <Check size={14} /> : <AlertCircle size={14} />}
+                            <span>{testInfo.result.text}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {aiMessage && (
+                  <div
+                    className={`settings-status-banner ${
+                      aiMessage.type === 'success' ? 'success' : 'error'
+                    }`}
+                  >
+                    {aiMessage.text}
+                  </div>
+                )}
+
+                <button type="submit" className="btn-primary" disabled={aiSaving}>
+                  {aiSaving ? t('common.loading') : t('ai.saveBtn', 'KI-Einstellungen speichern')}
                 </button>
               </form>
             </div>

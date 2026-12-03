@@ -8,7 +8,9 @@ import {
   Hash,
   List,
   Plus,
+  RefreshCw,
   SlidersHorizontal,
+  Sparkles,
   Tag,
   Trash2,
   X,
@@ -16,11 +18,14 @@ import {
 import type { FrontmatterProperty, PropertyType } from '../../shared/types';
 import { normalizePropertyValue } from '../../shared/markdownUtils';
 import { useTranslation } from '../i18n';
+import { api } from '../api';
 
 interface PropertiesEditorProps {
   properties: FrontmatterProperty[];
   allTags: string[];
   notePath?: string;
+  aiEnabled?: boolean;
+  onGenerateExcerpt?: () => Promise<string | null | void>;
   onChange: (updated: FrontmatterProperty[]) => void;
   onTagClick?: (tag: string) => void;
 }
@@ -43,16 +48,59 @@ export const PropertiesEditor: React.FC<PropertiesEditorProps> = ({
   properties,
   allTags,
   notePath,
+  aiEnabled = false,
+  onGenerateExcerpt,
   onChange,
   onTagClick,
 }) => {
   const { t } = useTranslation();
   const [collapsed, setCollapsed] = useState(true);
+  const [generatingExcerpt, setGeneratingExcerpt] = useState(false);
+  const [excerptError, setExcerptError] = useState<string | null>(null);
 
   React.useEffect(() => {
     setCollapsed(true);
+    setExcerptError(null);
   }, [notePath]);
   const [listInputs, setListInputs] = useState<Record<number, string>>({});
+
+  const canGenerateExcerpt = Boolean(aiEnabled && notePath && notePath.toLowerCase().endsWith('.md'));
+  const hasExcerptProp = properties.some((p) => p.key.toLowerCase() === 'excerpt');
+
+  const handleTriggerGenerateExcerpt = async () => {
+    if (!canGenerateExcerpt || generatingExcerpt || !notePath) return;
+    setGeneratingExcerpt(true);
+    setExcerptError(null);
+    try {
+      let generated: string | null | undefined;
+      if (onGenerateExcerpt) {
+        const res = await onGenerateExcerpt();
+        if (typeof res === 'string') generated = res;
+      } else {
+        const res = await api.generateAiExcerpt(notePath);
+        if (!res.ok || !res.excerpt) {
+          throw new Error(res.error || 'Excerpt generation failed');
+        }
+        generated = res.excerpt;
+      }
+
+      if (typeof generated === 'string' && generated.trim()) {
+        const idx = properties.findIndex((p) => p.key.toLowerCase() === 'excerpt');
+        if (idx >= 0) {
+          const next = properties.map((p, i) =>
+            i === idx ? { ...p, type: 'text' as PropertyType, value: generated! } : p
+          );
+          onChange(next);
+        } else {
+          onChange([...properties, { key: 'excerpt', type: 'text', value: generated }]);
+        }
+      }
+    } catch (err: any) {
+      setExcerptError(err?.message || String(err));
+    } finally {
+      setGeneratingExcerpt(false);
+    }
+  };
 
   const updateProperty = (index: number, patch: Partial<FrontmatterProperty>) => {
     const next = properties.map((prop, i) => {
@@ -336,6 +384,19 @@ export const PropertiesEditor: React.FC<PropertiesEditorProps> = ({
                     )}
                   </div>
 
+                  {canGenerateExcerpt && prop.key.toLowerCase() === 'excerpt' && (
+                    <button
+                      type="button"
+                      className={`property-ai-refresh-btn ${generatingExcerpt ? 'is-loading' : ''}`}
+                      disabled={generatingExcerpt}
+                      title={t('ai.regenerateExcerpt', 'KI-Auszug neu generieren')}
+                      aria-label={t('ai.regenerateExcerpt', 'KI-Auszug neu generieren')}
+                      onClick={() => void handleTriggerGenerateExcerpt()}
+                    >
+                      <RefreshCw size={13} className={generatingExcerpt ? 'spin' : ''} />
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     className="property-delete-btn"
@@ -348,6 +409,30 @@ export const PropertiesEditor: React.FC<PropertiesEditorProps> = ({
               );
             })
           )}
+
+          {canGenerateExcerpt && !hasExcerptProp && (
+            <div className="properties-ai-footer">
+              <button
+                type="button"
+                className="properties-ai-generate-btn"
+                disabled={generatingExcerpt}
+                onClick={() => void handleTriggerGenerateExcerpt()}
+              >
+                {generatingExcerpt ? (
+                  <RefreshCw size={13} className="spin" />
+                ) : (
+                  <Sparkles size={13} />
+                )}
+                <span>
+                  {generatingExcerpt
+                    ? t('ai.generatingExcerpt', 'Generiere KI-Auszug…')
+                    : t('ai.generateExcerpt', 'KI-Auszug generieren')}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {excerptError && <div className="properties-ai-error">{excerptError}</div>}
 
           <datalist id="property-key-suggestions">
             {PROPERTY_SUGGESTIONS.map((s) => (

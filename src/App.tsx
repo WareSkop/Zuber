@@ -277,6 +277,19 @@ export const App: React.FC = () => {
   const [isNewBaseModalOpen, setIsNewBaseModalOpen] = useState(false);
   const [newBaseInitialFolder, setNewBaseInitialFolder] = useState<string | undefined>(undefined);
   const [toastNotification, setToastNotification] = useState<string | null>(null);
+  const [aiEnabled, setAiEnabled] = useState(false);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    api
+      .getServerConfig()
+      .then((cfg) => {
+        if (cfg?.ai && typeof cfg.ai.enabled === 'boolean') {
+          setAiEnabled(cfg.ai.enabled);
+        }
+      })
+      .catch(() => {});
+  }, [authenticated]);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -4104,6 +4117,15 @@ export const App: React.FC = () => {
                     notePath={activeNote.path}
                     properties={activeNote.properties}
                     allTags={allTagNames}
+                    aiEnabled={aiEnabled}
+                    onGenerateExcerpt={async () => {
+                      await flushPendingSave();
+                      const res = await api.generateAiExcerpt(activeNote.path);
+                      if (!res.ok || !res.excerpt) {
+                        throw new Error(res.error || 'Excerpt generation failed');
+                      }
+                      return res.excerpt;
+                    }}
                     onChange={handlePropertiesChange}
                     onTagClick={(tag) => {
                       setSelectedTagFilter(tag.replace(/^#+/, ''));
@@ -4981,6 +5003,7 @@ export const App: React.FC = () => {
             onInstallApp={handleInstallApp}
             isInstalledApp={isInstalledApp}
             onFontSettingsChange={setFontSettings}
+            onAiConfigChange={(cfg) => setAiEnabled(Boolean(cfg.enabled))}
             onEmailConfigChange={(cfg) => {
               setSmtpEnabled(Boolean(cfg.smtp?.enabled));
               setSmtpDefaultRecipient(cfg.smtp?.defaultRecipient || '');

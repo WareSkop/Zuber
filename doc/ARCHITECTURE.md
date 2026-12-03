@@ -334,3 +334,19 @@ Zuber behandelt `.canvas`-Dateien (Obsidian JSON Canvas Spezifikation 1.0) als e
 - **In-Memory-Indizes auf Server & Client:**
   - `VaultService.searchVault(query, tagFilter?, sort?)` (`server/vaultService.ts`) und `GET /api/vault/search?q=...&tag=...&sort=relevance|newest` (`server/index.ts`) werten ausschließlich die im RAM gehaltene `this.notes`-Map ohne synchrone Festplatten-Scans aus.
   - Auf Client-Seite nutzen `searchNotesFullTextOffline()`, `searchVaultFiles()` und `findInNoteMatches()` (`src/utils/mobileSearchUtils.ts`) dieselbe `shared/searchEngine.ts`-Logik auf der geladenen IndexedDB-/In-Memory-Liste.
+
+---
+
+## 15. OpenAI-Kompatible KI-Integration, Fallback-Router & Virtual Idle-Queue Worker (`server/aiService.ts`)
+
+- **Konfiguration & API-Key-Maskierung (`server/configService.ts`, `server/index.ts`):**
+  - `server-config.json` speichert unter `ai` einen Master-Schalter (`enabled`) sowie `primary` und `fallback` (`AiProviderConfig`: `enabled`, `preset`, `baseUrl`, `apiKey`, `model`, `isLocal`, optional `maxInputChars` für Primary).
+  - `getMaskedAiConfig()` entfernt Klartext-`apiKey`-Werte aus `GET /api/config` und liefert ausschließlich `hasApiKey: boolean`. `POST /api/config` erhält bereits hinterlegte Schlüssel bei leeren/weggelassenen `apiKey`-Feldern (sofern `hasApiKey !== false`).
+- **Fehlergetriebener Primary → Fallback-Router (`server/aiService.ts`):**
+  - Spricht jeden OpenAI-kompatiblen Endpunkt (`${baseUrl}/chat/completions`) per nativem Node `fetch` mit `response_format: { type: 'json_object' }` und fest kodiertem `EXCERPT_SYSTEM_PROMPT` an. `parseExcerptJsonResponse()` entfernt optionale Markdown-Codefences und validiert das Feld `excerpt`.
+  - Schlägt `primary` mit Netzwerk-/Connect-Timeout (`3000 ms` Connect-Timeout bei `isLocal: true`, `30000 ms` Gesamt-Timeout) fehl, wechselt der Router sofort auf `fallback` und versetzt `primary` für **5 Minuten im RAM** in Cooldown. Ebenso erfolgt ein sofortiges Fallback bei HTTP `500/502/503/504`, `400/413/422`, `noteText.length > primary.maxInputChars` sowie leerem/ungültigem JSON.
+- **`.zenc`-Privatsphäre-Invariante:**
+  - Verschlüsselte Notizen (`.zenc` oder Ordner mit `.zuber-lock.json`) werden strikt **niemals** an einen Provider mit `isLocal === false` gesendet — auch nicht als Fallback, wenn der lokale Primary-Provider ausfällt.
+- **Virtual Idle-Queue Worker (`wss.clients.size === 0`):**
+  - Ohne separate Datenbanktabelle oder Dateisystem-Scan ermittelt `getEligibleIdleNotes()` direkt über `VaultService.getIndexedNotes()` alle `.md`-Notizen ohne `excerpt`, ohne `isTemplate: true`, mit `>= 120` Body-Zeichen, älter als `15` Minuten und nicht in `failedPaths` (wird bei Dateiänderung via Chokidar gelöscht).
+  - Startet nach `60 s` Debounce, sobald `wss.clients.size === 0`, bricht bei Client-Reconnect sofort ab, drosselt sequentiell (`500 ms` lokal / `4000 ms` Cloud), schreibt `excerpt` atomar ins YAML-Frontmatter und erstellt am Ende bei aktiviertem Git einen gebündelten Commit (`chore(ai): generate excerpts`).

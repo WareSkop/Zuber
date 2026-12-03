@@ -24,6 +24,7 @@ import { ensureTlsCredentials, getLocalIpAddresses } from './tls';
 import { VaultService } from './vaultService';
 import { GitService } from './gitService';
 import { EmailService } from './emailService';
+import { AiService } from './aiService';
 import { serverLogger } from './logger';
 import { checkUrlEmbeddable } from './linkEmbedCheck';
 import {
@@ -52,9 +53,15 @@ function hasTraversalSegments(inputPath: string): boolean {
   return segments.some((segment) => segment === '..');
 }
 
-export function createApp(vaultService: VaultService, gitService?: GitService, emailService?: EmailService) {
+export function createApp(
+  vaultService: VaultService,
+  gitService?: GitService,
+  emailService?: EmailService,
+  aiService?: AiService
+) {
   const actualGitService = gitService || new GitService(vaultService.getVaultDir(), configService);
   const actualEmailService = emailService || new EmailService(vaultService, configService);
+  const actualAiService = aiService || new AiService(configService, vaultService, actualGitService);
   const app = express();
 
   if (TRUST_PROXY) {
@@ -195,8 +202,65 @@ export function createApp(vaultService: VaultService, gitService?: GitService, e
       forceAuth: configService.isForceAuthActive(),
       git: configService.getMaskedGitConfig(),
       email: configService.getMaskedEmailConfig(),
+      ai: configService.getMaskedAiConfig(),
       logLevel: configService.getLogLevel(),
     });
+  });
+
+  app.post('/api/config', requireAuth, (req, res) => {
+    try {
+      const body = (req.body || {}) as { ai?: Record<string, unknown> };
+      if (body.ai && typeof body.ai === 'object') {
+        configService.updateAiConfig(body.ai as any);
+        actualAiService.resetPrimaryCooldown();
+      }
+      res.json({
+        authEnabled: configService.isAuthRequired(),
+        forceAuth: configService.isForceAuthActive(),
+        git: configService.getMaskedGitConfig(),
+        email: configService.getMaskedEmailConfig(),
+        ai: configService.getMaskedAiConfig(),
+        logLevel: configService.getLogLevel(),
+      });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message || 'Failed to save config' });
+    }
+  });
+
+  // --- AI Endpoints ---
+  app.post('/api/ai/test', requireAuth, async (req, res) => {
+    try {
+      const { target, config } = (req.body || {}) as {
+        target?: 'primary' | 'fallback';
+        config?: Record<string, unknown>;
+      };
+      if (target !== 'primary' && target !== 'fallback') {
+        res.status(400).json({ ok: false, error: 'Invalid target: expected "primary" or "fallback".' });
+        return;
+      }
+      const result = await actualAiService.testProvider(target, config as any);
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(500).json({ ok: false, error: (err as Error).message || 'AI test failed' });
+    }
+  });
+
+  app.post('/api/ai/generate-excerpt', requireAuth, async (req, res) => {
+    try {
+      const { path: notePath } = (req.body || {}) as { path?: string };
+      if (!notePath || typeof notePath !== 'string' || hasTraversalSegments(notePath)) {
+        res.status(400).json({ ok: false, error: 'Invalid note path.' });
+        return;
+      }
+      const result = await actualAiService.generateAndSaveExcerpt(notePath);
+      if (!result.ok) {
+        res.status(400).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(500).json({ ok: false, error: (err as Error).message || 'Excerpt generation failed' });
+    }
   });
 
   // --- Email (SMTP & IMAP) Endpoints ---
@@ -1314,6 +1378,7 @@ if (process.env.NODE_ENV !== 'test') {
   const vaultService = new VaultService(VAULT_PATH);
   const gitService = new GitService(vaultService.getVaultDir(), configService);
   const emailService = new EmailService(vaultService, configService);
+  const aiService = new AiService(configService, vaultService, gitService);
 
   // Initialize repository if enabled in config
   gitService.initIfNeeded().catch((err) => {
@@ -1323,7 +1388,7 @@ if (process.env.NODE_ENV !== 'test') {
   // Start IMAP Mail-to-Inbox watcher if enabled
   emailService.startPolling();
 
-  const app = createApp(vaultService, gitService, emailService);
+  const app = createApp(vaultService, gitService, emailService, aiService);
 
   let server: http.Server | https.Server;
   let protocolLabel = 'http';
@@ -1343,6 +1408,9 @@ if (process.env.NODE_ENV !== 'test') {
 
   const wss = new WebSocketServer({ server, path: '/ws' });
   let sessionCloseTimer: NodeJS.Timeout | null = null;
+  const countOpenWsClients = (exclude?: WebSocket) =>
+    Array.from(wss.clients).filter((c) => c !== exclude && c.readyState === WebSocket.OPEN).length;
+  aiService.setClientCountProvider(() => countOpenWsClients());
 
   wss.on('connection', (ws: WebSocket, req) => {
     const url = new URL(req.url || '/ws', 'http://localhost');
@@ -1364,6 +1432,8 @@ if (process.env.NODE_ENV !== 'test') {
       sessionCloseTimer = null;
     }
 
+    aiService.onClientsChanged(countOpenWsClients());
+
     ws.send(
       JSON.stringify({
         type: 'connected',
@@ -1372,8 +1442,11 @@ if (process.env.NODE_ENV !== 'test') {
     );
 
     ws.on('close', () => {
+      const remainingOpen = countOpenWsClients(ws);
+      aiService.onClientsChanged(remainingOpen);
+
       // Check if all clients disconnected; if so, trigger debounced session-close auto-commit & push
-      const hasOpenClients = Array.from(wss.clients).some((c) => c !== ws && c.readyState === WebSocket.OPEN);
+      const hasOpenClients = remainingOpen > 0;
       if (!hasOpenClients) {
         if (sessionCloseTimer) clearTimeout(sessionCloseTimer);
         sessionCloseTimer = setTimeout(async () => {
@@ -1398,6 +1471,9 @@ if (process.env.NODE_ENV !== 'test') {
 
   // Broadcast batched file watcher events to all connected WebSocket clients
   vaultService.startWatcher((batch) => {
+    for (const p of batch.paths) {
+      aiService.clearFailedPath(p);
+    }
     serverLogger.debug('websocket', `Broadcasting vault:changed batch: ${batch.paths.length} paths (structural=${batch.structural})`);
     const payload = JSON.stringify({
       type: 'vault:changed',
@@ -1420,6 +1496,7 @@ if (process.env.NODE_ENV !== 'test') {
       console.log(`   - Netzwerk: ${protocolLabel}://${ip}:${PORT}`);
     }
     console.log(`📁 Vault-Verzeichnis: ${vaultService.getVaultDir()}`);
+    aiService.onClientsChanged(countOpenWsClients());
   });
 
 }

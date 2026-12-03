@@ -623,6 +623,10 @@ export class VaultService {
     return this.listAllFiles();
   }
 
+  public getIndexedNotes(): NoteData[] {
+    return Array.from(this.notes.values());
+  }
+
   public getAllNotes(): NoteSummary[] {
     const list: NoteSummary[] = [];
     for (const [relPath, note] of this.notes.entries()) {

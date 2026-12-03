@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
+  AiConfig,
+  AiProviderConfig,
+  AiProviderPreset,
   EmailConfig,
   GitConfig,
   GitRemoteConfig,
@@ -19,6 +22,7 @@ export interface ServerConfig {
   updatedAt: number;
   git?: GitConfig;
   email?: EmailConfig;
+  ai?: AiConfig;
   logLevel?: LogLevel;
 }
 
@@ -51,6 +55,35 @@ export const DEFAULT_EMAIL_CONFIG: EmailConfig = {
     lastPollError: null,
   },
 };
+
+export const DEFAULT_AI_CONFIG: AiConfig = {
+  enabled: false,
+  primary: {
+    enabled: true,
+    preset: 'ollama',
+    baseUrl: 'http://localhost:11434/v1',
+    apiKey: '',
+    model: 'llama3.2',
+    isLocal: true,
+    maxInputChars: 12000,
+  },
+  fallback: {
+    enabled: false,
+    preset: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiKey: '',
+    model: 'gemini-2.5-flash',
+    isLocal: false,
+  },
+};
+
+const VALID_AI_PRESETS: readonly AiProviderPreset[] = [
+  'ollama',
+  'gemini',
+  'openrouter',
+  'openai',
+  'custom',
+];
 
 export const DEFAULT_GIT_CONFIG: GitConfig = {
   enabled: false,
@@ -120,6 +153,19 @@ export class ConfigService {
               imap: { ...DEFAULT_EMAIL_CONFIG.imap, ...(parsed.email.imap || {}) },
             };
           }
+          if (!parsed.ai) {
+            parsed.ai = {
+              enabled: DEFAULT_AI_CONFIG.enabled,
+              primary: { ...DEFAULT_AI_CONFIG.primary },
+              fallback: { ...DEFAULT_AI_CONFIG.fallback },
+            };
+          } else {
+            parsed.ai = {
+              enabled: typeof parsed.ai.enabled === 'boolean' ? parsed.ai.enabled : false,
+              primary: { ...DEFAULT_AI_CONFIG.primary, ...(parsed.ai.primary || {}) },
+              fallback: { ...DEFAULT_AI_CONFIG.fallback, ...(parsed.ai.fallback || {}) },
+            };
+          }
           if (!parsed.logLevel) {
             parsed.logLevel = 'info';
           }
@@ -157,6 +203,11 @@ export class ConfigService {
       email: {
         smtp: { ...DEFAULT_EMAIL_CONFIG.smtp },
         imap: { ...DEFAULT_EMAIL_CONFIG.imap },
+      },
+      ai: {
+        enabled: DEFAULT_AI_CONFIG.enabled,
+        primary: { ...DEFAULT_AI_CONFIG.primary },
+        fallback: { ...DEFAULT_AI_CONFIG.fallback },
       },
       logLevel: 'info',
     };
@@ -426,6 +477,100 @@ export class ConfigService {
     this.config.email = current;
     this.config.updatedAt = Date.now();
     this.saveConfig();
+  }
+
+  public getAiConfig(): AiConfig {
+    if (!this.config.ai) {
+      this.config.ai = {
+        enabled: DEFAULT_AI_CONFIG.enabled,
+        primary: { ...DEFAULT_AI_CONFIG.primary },
+        fallback: { ...DEFAULT_AI_CONFIG.fallback },
+      };
+    }
+    return {
+      enabled: Boolean(this.config.ai.enabled),
+      primary: { ...DEFAULT_AI_CONFIG.primary, ...(this.config.ai.primary || {}) },
+      fallback: { ...DEFAULT_AI_CONFIG.fallback, ...(this.config.ai.fallback || {}) },
+    };
+  }
+
+  public getMaskedAiConfig(): AiConfig {
+    const ai = this.getAiConfig();
+    const maskProvider = (p: AiProviderConfig): AiProviderConfig => {
+      const hasApiKey = Boolean(p.apiKey && p.apiKey.trim().length > 0);
+      const { apiKey: _stripped, ...rest } = p;
+      return {
+        ...rest,
+        hasApiKey,
+      };
+    };
+    return {
+      enabled: ai.enabled,
+      primary: maskProvider(ai.primary),
+      fallback: maskProvider(ai.fallback),
+    };
+  }
+
+  public updateAiConfig(newConfig: {
+    enabled?: boolean;
+    primary?: Partial<AiProviderConfig>;
+    fallback?: Partial<AiProviderConfig>;
+  }): AiConfig {
+    const current = this.getAiConfig();
+    const mergeProvider = (
+      cur: AiProviderConfig,
+      incoming?: Partial<AiProviderConfig>
+    ): AiProviderConfig => {
+      if (!incoming) return { ...cur };
+      const preset: AiProviderPreset =
+        typeof incoming.preset === 'string' &&
+        (VALID_AI_PRESETS as readonly string[]).includes(incoming.preset)
+          ? (incoming.preset as AiProviderPreset)
+          : cur.preset;
+
+      let apiKey = cur.apiKey || '';
+      if (typeof incoming.apiKey === 'string') {
+        if (incoming.apiKey.trim().length > 0) {
+          apiKey = incoming.apiKey.trim();
+        } else if (incoming.hasApiKey === false) {
+          apiKey = '';
+        }
+        // If apiKey is omitted or empty while hasApiKey !== false, preserve stored apiKey
+      }
+
+      const maxInputChars =
+        typeof incoming.maxInputChars === 'number' &&
+        Number.isFinite(incoming.maxInputChars) &&
+        incoming.maxInputChars > 0
+          ? Math.round(incoming.maxInputChars)
+          : incoming.maxInputChars === undefined
+            ? cur.maxInputChars
+            : undefined;
+
+      return {
+        enabled: typeof incoming.enabled === 'boolean' ? incoming.enabled : cur.enabled,
+        preset,
+        baseUrl:
+          typeof incoming.baseUrl === 'string'
+            ? incoming.baseUrl.trim().replace(/\/+$/, '')
+            : cur.baseUrl,
+        apiKey,
+        model: typeof incoming.model === 'string' ? incoming.model.trim() : cur.model,
+        isLocal: typeof incoming.isLocal === 'boolean' ? incoming.isLocal : cur.isLocal,
+        ...(maxInputChars !== undefined ? { maxInputChars } : {}),
+      };
+    };
+
+    const updated: AiConfig = {
+      enabled: typeof newConfig.enabled === 'boolean' ? newConfig.enabled : current.enabled,
+      primary: mergeProvider(current.primary, newConfig.primary),
+      fallback: mergeProvider(current.fallback, newConfig.fallback),
+    };
+
+    this.config.ai = updated;
+    this.config.updatedAt = Date.now();
+    this.saveConfig();
+    return this.getMaskedAiConfig();
   }
 
   public getLogLevel(): LogLevel {

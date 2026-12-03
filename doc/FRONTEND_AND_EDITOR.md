@@ -1351,3 +1351,14 @@ Bei geöffneter Rechercheansicht (`isResearchOpen === true`) werden externe `htt
 - **Erweitertes Editor-Kontextmenü & „Mit Datei verlinken…“-Modal (`LivePreviewEditor.tsx`, `LinkFileModal.tsx`, `src/utils/wikiLinkUtils.ts`):**
   - Am oberen Rand des Editor-Rechtsklick-Kontextmenüs stehen **Ausschneiden**, **Kopieren** (aktiv bei Textauswahl) und **Einfügen** (inkl. automatischer Bild-Upload-Erkennung über `navigator.clipboard.read()` sowie Text-Fallback über `readText()`).
   - Bei markiertem Text erscheint **„Mit Datei verlinken…“** (auch via `Mod-k` bei aktiver Auswahl) und öffnet `LinkFileModal` mit autofokussierter Suche über alle Vault-Dateien (`.md`, `.canvas`, `.base`, `.pdf`, Bilder) inkl. Tastaturnavigation (`↑`/`↓`/`Enter`/`Esc`). `formatWikiLinkWithSelection()` erzeugt den kürzesten eindeutigen Wiki-Link (`[[Target]]` bei Namensgleichheit oder `[[Target|Markierter Text]]` als Alias).
+
+---
+
+## 42. KI-Einstellungen & On-Demand Excerpt-Refresh (`SettingsModal.tsx`, `PropertiesEditor.tsx`)
+
+- **Settings-Tab „AI / KI“ (`src/components/SettingsModal.tsx`):**
+  - Bietet einen Master-Schalter für KI-Funktionen & den Leerlauf-Worker sowie zwei konfigurierbare Karten für **Primary Provider** und **Fallback Provider**.
+  - Unterstützt Provider-Vorlagen (**Ollama**, **Google Gemini**, **OpenRouter**, **OpenAI**, **Custom**), die `baseUrl` und `isLocal` automatisch vorbelegen, maskierte API-Key-Eingaben (`hasApiKey`), `maxInputChars` am Primary-Provider und einen **Test Connection**-Button mit Inline-Latenz-/Fehler-Feedback.
+- **On-Demand Excerpt-Generierung in `PropertiesEditor.tsx`:**
+  - Ist KI serverseitig aktiviert (`aiEnabled`), erscheint direkt neben der `excerpt`-Frontmatter-Zeile ein kompakter `RefreshCw`-Button zum sofortigen Neu-Generieren sowie im Footer des Eigenschaften-Panels ein **„Generate AI Excerpt“**-Button, solange noch kein `excerpt` vorhanden ist.
+  - Vor dem Server-Aufruf (`POST /api/ai/generate-excerpt`) speichert `App.tsx` ausstehende ungespeicherte Änderungen automatisch, damit die KI stets den aktuellen Notiztext zusammenfasst.

@@ -146,3 +146,14 @@ Press **`Alt+Z`** to hide all sidebars, topbars, and surrounding chrome so you c
 Configure your mail account under **Settings → Email (SMTP & IMAP)**:
 - **Send notes via SMTP:** Once enabled, click the **Mail** icon in the editor toolbar (or right-click any `.md` note → **Send via Email…**) to send a note as Markdown (with local attachments) or as a clean PDF document.
 - **IMAP Mail-to-Inbox Watcher:** Monitor a dedicated IMAP folder (default `Zuber-Inbox`). Unread emails are converted to clean Markdown notes under `Inbox/YYYY-MM-DD <Subject>.md` with safe attachments stored in `attachments/`.
+
+---
+
+## AI Excerpt Automation & On-Demand Refresh
+
+Zuber integrates with any **OpenAI-compatible AI endpoint** (such as local **Ollama**, **Google Gemini**, **OpenRouter**, **OpenAI**, or a custom server) under **Settings → AI**:
+
+- **Primary + Error-Driven Fallback:** Configure a fast local Primary provider (e.g., Ollama on your LAN) and an optional cloud Fallback provider. If the primary is unreachable (5-minute cooldown), returns a `5xx`/`413` error, or a note exceeds `maxInputChars`, Zuber automatically falls back.
+- **Privacy Guard for Encrypted Folders:** Notes inside encrypted folders (`.zenc` / `.zuber-lock.json`) are **never** sent to cloud providers (`isLocal: false`).
+- **Idle Excerpt Worker:** When no clients are connected (`wss.clients.size === 0` for 60 seconds), Zuber automatically summarizes eligible `.md` notes (`>= 120` chars, older than 15 minutes, no existing `excerpt`, not a template) into their YAML `excerpt` frontmatter property, aborting immediately when you reconnect and creating a single bundled Git commit (`chore(ai): generate excerpts`) if Git is enabled.
+- **On-Demand Refresh:** Open any note's **Properties** panel and click **Generate AI Excerpt** (or the `↻` refresh button next to `excerpt`) to generate or regenerate the summary immediately.

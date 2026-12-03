@@ -351,6 +351,38 @@ export interface EmailConfig {
   imap: ImapConfig;
 }
 
+export type AiProviderPreset = 'ollama' | 'gemini' | 'openrouter' | 'openai' | 'custom';
+
+export interface AiProviderConfig {
+  enabled: boolean;
+  preset: AiProviderPreset;
+  baseUrl: string;
+  apiKey?: string;          // Stored in server-config.json ONLY — NEVER sent to client!
+  hasApiKey?: boolean;      // Computed boolean exposed to client
+  model: string;
+  isLocal: boolean;
+  maxInputChars?: number;   // Optional char limit on primary (e.g. 12000)
+}
+
+export interface AiConfig {
+  enabled: boolean;
+  primary: AiProviderConfig;
+  fallback: AiProviderConfig;
+}
+
+export interface AiTestResponse {
+  ok: boolean;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface AiGenerateExcerptResponse {
+  ok: boolean;
+  excerpt?: string;
+  providerUsed?: 'primary' | 'fallback';
+  error?: string;
+}
+
 export type {
   CanvasBounds,
   CanvasZoomArc,

@@ -1,5 +1,9 @@
 import type {
   AggregatedExternalLink,
+  AiConfig,
+  AiGenerateExcerptResponse,
+  AiProviderConfig,
+  AiTestResponse,
   AttachmentKind,
   BacklinkItem,
   CanvasTreeMetadata,
@@ -1279,6 +1283,47 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
       timeoutMs: 60000,
+    });
+  },
+
+  async getServerConfig(): Promise<{
+    authEnabled: boolean;
+    forceAuth: boolean;
+    git?: GitConfig;
+    email?: EmailConfig;
+    ai?: AiConfig;
+    logLevel?: LogLevel;
+  }> {
+    return apiFetch('/api/config');
+  },
+
+  async updateAiConfig(ai: {
+    enabled?: boolean;
+    primary?: Partial<AiProviderConfig>;
+    fallback?: Partial<AiProviderConfig>;
+  }): Promise<{ ai: AiConfig }> {
+    return apiFetch('/api/config', {
+      method: 'POST',
+      body: JSON.stringify({ ai }),
+    });
+  },
+
+  async testAiConnection(payload: {
+    target: 'primary' | 'fallback';
+    config?: Partial<AiProviderConfig>;
+  }): Promise<AiTestResponse> {
+    return apiFetch('/api/ai/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 35000,
+    });
+  },
+
+  async generateAiExcerpt(path: string): Promise<AiGenerateExcerptResponse> {
+    return apiFetch('/api/ai/generate-excerpt', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+      timeoutMs: 45000,
     });
   },
 };

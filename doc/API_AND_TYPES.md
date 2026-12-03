@@ -516,3 +516,22 @@ Dieses Modul wird sowohl vom Node.js-Backend als auch vom React-Frontend importi
 | `extractCanvasLinksAndTags` | `(rawJson: string) => { links: string[], embeds: string[], tags: string[] }` | Parst den JSON-Inhalt einer `.canvas`-Datei und extrahiert rekursiv alle Wiki-Links, Notiz-Einbettungen (`file`), Kanten-Labels und Inline-Tags aus allen enthaltenen Knoten. |
 | `refactorMarkdownContent` | `(content: string, mappings: RenameMapping[]) => string` | Aktualisiert alle Wiki-Links, Embeds (inkl. Größenangaben), Standard-Markdown-Links/Bilder und HTML `<img src="..." />`-Tags bei Umbenennungen oder Verschiebungen von Notizen, Attachments oder Verzeichnissen unter Schutz von Fenced-Codeblöcken. |
 | `refactorCanvasContent` | `(rawJson: string, mappings: RenameMapping[]) => string` | Aktualisiert alle Dateireferenzen (`node.file`), Text- und Shape-Knoten sowie Kantenbeschriftungen (`edges[].label`) innerhalb einer `.canvas`-Datei atomar. |
+
+---
+
+## 5. KI-Konfiguration & On-Demand Excerpt-API (`shared/types.ts`, `server/aiService.ts`)
+
+### Typen (`shared/types.ts`)
+- `AiProviderPreset = 'ollama' | 'gemini' | 'openrouter' | 'openai' | 'custom'`
+- `AiProviderConfig`: `{ enabled, preset, baseUrl, apiKey?, hasApiKey?, model, isLocal, maxInputChars? }` (`apiKey` wird niemals an den Client ausgeliefert)
+- `AiConfig`: `{ enabled: boolean; primary: AiProviderConfig; fallback: AiProviderConfig }`
+- `AiTestResponse`: `{ ok: boolean; latencyMs?: number; error?: string }`
+- `AiGenerateExcerptResponse`: `{ ok: boolean; excerpt?: string; providerUsed?: 'primary' | 'fallback'; error?: string }`
+
+### Endpunkte (alle geschützt via `requireAuth`)
+| Methode & Pfad | Payload / Antwort | Beschreibung |
+| :--- | :--- | :--- |
+| `GET /api/config` | `{ ..., ai: AiConfig }` | Liefert Server-Konfiguration inkl. maskierter `ai`-Provider (`hasApiKey` statt `apiKey`). |
+| `POST /api/config` | `{ ai: AiConfig }` → `{ ok: true, ai: AiConfig }` | Speichert die KI-Konfiguration in `server-config.json`; leere/weggelassene `apiKey`-Felder erhalten bestehende Secrets. |
+| `POST /api/ai/test` | `{ target: 'primary' \| 'fallback', config?: Partial<AiProviderConfig> }` → `AiTestResponse` | Führt einen Live-Verbindungstest gegen den angegebenen Provider aus (optional mit ungespeicherten Formularwerten). |
+| `POST /api/ai/generate-excerpt` | `{ path: string }` → `AiGenerateExcerptResponse` | Generiert (oder aktualisiert) das Frontmatter-Feld `excerpt` einer Notiz on-demand unter Einhaltung des Primary/Fallback-Routers und der `.zenc`-Privatsphäre-Regel. |
