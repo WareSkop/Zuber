@@ -520,4 +520,55 @@ views:
       expressionToRule('priority > "1."', 'rule-0')
     ).toMatchObject({ field: 'priority', operator: '>', value: '1.' });
   });
+
+  it('round-trips board cardWidth and ordered card fields while keeping standard Obsidian .base keys intact', () => {
+    const boardYaml = `
+views:
+  - type: board
+    name: "Sprint Board"
+    cardWidth: dynamic
+    columnLimit: 12
+    order:
+      - file.name
+      - date
+      - file.folder
+      - priority
+      - tags
+    sort:
+      - property: priority
+        direction: asc
+    groupBy:
+      property: status
+      direction: asc
+      columns:
+        - Open
+        - In Progress
+        - Done
+`;
+    const parsed = parseBaseYaml(boardYaml);
+    expect(parsed.views[0].type).toBe('board');
+    expect(parsed.views[0].cardWidth).toBe('dynamic');
+    expect(parsed.views[0].order).toEqual(['file.name', 'date', 'file.folder', 'priority', 'tags']);
+    expect(parsed.views[0].groupBy?.property).toBe('status');
+    expect(parsed.views[0].sort?.[0]).toEqual({ property: 'priority', direction: 'asc' });
+
+    const serialized = stringifyBaseYaml(parsed);
+    expect(serialized).toContain('cardWidth: dynamic');
+    expect(serialized).toContain('type: board');
+    expect(serialized).toContain('groupBy:');
+    expect(serialized).toContain('order:');
+
+    const reParsed = parseBaseYaml(serialized);
+    expect(reParsed.views[0].cardWidth).toBe('dynamic');
+    expect(reParsed.views[0].order).toEqual(['file.name', 'date', 'file.folder', 'priority', 'tags']);
+
+    // Invalid cardWidth is safely ignored
+    const invalidWidthParsed = parseBaseYaml(`
+views:
+  - type: board
+    name: "Board"
+    cardWidth: invalid_size
+`);
+    expect(invalidWidthParsed.views[0].cardWidth).toBeUndefined();
+  });
 });

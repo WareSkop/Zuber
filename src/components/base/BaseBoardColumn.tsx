@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BaseRecord } from '../../base/baseEngine';
-import type { BoardColumnSortRule } from '../../base/baseConfig';
+import type { BoardColumnSortRule, BoardCardColor } from '../../base/baseConfig';
 import { BaseBoardCard } from './BaseBoardCard';
 import { BaseBoardSortPopover } from './BaseBoardSortPopover';
 import { useTranslation } from '../../i18n';
@@ -51,7 +51,9 @@ export interface BaseBoardColumnProps {
   onSortChange?: (sortRule?: BoardColumnSortRule) => void;
   onOpenSort?: (colKey: string, anchorEl: HTMLElement) => void;
   cardProperties?: string[];
+  getCardColor?: (record: BaseRecord) => BoardCardColor;
   onOpenMoveSheet?: (record: BaseRecord) => void;
+  onOpenCardContextMenu?: (record: BaseRecord, position?: { x: number; y: number } | null) => void;
 }
 
 export const BaseBoardColumn: React.FC<BaseBoardColumnProps> = ({
@@ -80,7 +82,9 @@ export const BaseBoardColumn: React.FC<BaseBoardColumnProps> = ({
   onSortChange,
   onOpenSort,
   cardProperties,
+  getCardColor,
   onOpenMoveSheet,
+  onOpenCardContextMenu,
 }) => {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -342,12 +346,15 @@ export const BaseBoardColumn: React.FC<BaseBoardColumnProps> = ({
               columns={columns}
               displayNames={displayNames}
               groupByProp={groupByProp}
+              cardColor={getCardColor ? getCardColor(rec) : undefined}
+              isMobile={isMobile}
               readOnly={readOnly}
               isDragging={draggingPath === rec.file.path}
               onSelectNote={onSelectNote}
               onDragStart={onDragStart}
               onDragEnd={onDragEnd}
               onOpenMoveSheet={onOpenMoveSheet}
+              onOpenContextMenu={onOpenCardContextMenu}
             />
           ))}
 

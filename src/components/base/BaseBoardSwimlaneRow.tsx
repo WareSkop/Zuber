@@ -14,7 +14,7 @@ import type {
   BaseBoard2DColumn,
   BaseBoardSwimlaneRow as BaseBoardSwimlaneRowData,
 } from '../../base/baseEngine';
-import type { BoardColumnSortRule } from '../../base/baseConfig';
+import type { BoardColumnSortRule, BoardCardColor } from '../../base/baseConfig';
 import { useTranslation } from '../../i18n';
 import { BaseBoardCard } from './BaseBoardCard';
 import { BottomSheet, useIsMobile } from '../BottomSheet';
@@ -45,7 +45,9 @@ export interface BaseBoardSwimlaneRowProps {
   onDragEnd: () => void;
   columnSortRules?: Record<string, BoardColumnSortRule | undefined>;
   onOpenSort?: (colKey: string, anchorEl: HTMLElement) => void;
+  getCardColor?: (record: any) => BoardCardColor;
   onOpenMoveSheet?: (record: BaseBoard2DColumn['records'] extends (infer R)[] ? R : any) => void;
+  onOpenCardContextMenu?: (record: any, position?: { x: number; y: number } | null) => void;
 }
 
 export const BaseBoardSwimlaneRow: React.FC<BaseBoardSwimlaneRowProps> = ({
@@ -74,7 +76,9 @@ export const BaseBoardSwimlaneRow: React.FC<BaseBoardSwimlaneRowProps> = ({
   onDragEnd,
   columnSortRules,
   onOpenSort,
+  getCardColor,
   onOpenMoveSheet,
+  onOpenCardContextMenu,
 }) => {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -408,12 +412,15 @@ export const BaseBoardSwimlaneRow: React.FC<BaseBoardSwimlaneRowProps> = ({
                       displayNames={displayNames}
                       groupByProp={groupByProp}
                       swimlaneProp={swimlaneProp}
+                      cardColor={getCardColor ? getCardColor(rec) : undefined}
+                      isMobile={isMobile}
                       readOnly={readOnly}
                       isDragging={draggingPath === rec.file.path}
                       onSelectNote={onSelectNote}
                       onDragStart={onDragStart}
                       onDragEnd={onDragEnd}
                       onOpenMoveSheet={onOpenMoveSheet}
+                      onOpenContextMenu={onOpenCardContextMenu}
                     />
                   ))}
                   {cellRecords.length === 0 && (

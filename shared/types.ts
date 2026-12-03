@@ -288,11 +288,16 @@ export type BaseFilterCondition =
   | { not?: BaseFilterCondition | BaseFilterCondition[] }
   | Record<string, unknown>;
 
+export type BoardCardWidth = 'compact' | 'standard' | 'wide' | 'dynamic';
+
+export type BoardCardColor = 'default' | 'red' | 'green' | 'yellow' | 'blue' | 'orange';
+
 export interface BaseViewConfig {
   type: 'table' | 'cards' | 'board' | 'list' | string;
   name?: string;
   limit?: number;
   columnLimit?: number;
+  cardWidth?: BoardCardWidth;
   order?: string[];
   columnSize?: Record<string, number>;
   filters?: BaseFilterCondition;

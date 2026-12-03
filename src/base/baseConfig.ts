@@ -61,11 +61,49 @@ export interface BaseBoardSwimlaneConfig {
   unassignedCollapsed?: boolean; // Collapse status for the catch-all "Keine Zuordnung" swimlane
 }
 
+export type BoardCardWidth = 'compact' | 'standard' | 'wide' | 'dynamic';
+
+export type BoardCardColor = 'default' | 'red' | 'green' | 'yellow' | 'blue' | 'orange';
+
+export const VALID_BOARD_CARD_WIDTHS: readonly BoardCardWidth[] = [
+  'compact',
+  'standard',
+  'wide',
+  'dynamic',
+] as const;
+
+export const VALID_BOARD_CARD_COLORS: readonly BoardCardColor[] = [
+  'default',
+  'red',
+  'green',
+  'yellow',
+  'blue',
+  'orange',
+] as const;
+
+export function normalizeBoardCardWidth(value: unknown): BoardCardWidth | undefined {
+  if (typeof value !== 'string') return undefined;
+  const lower = value.trim().toLowerCase() as BoardCardWidth;
+  return (VALID_BOARD_CARD_WIDTHS as readonly string[]).includes(lower) ? lower : undefined;
+}
+
+export function normalizeBoardCardColor(value: unknown): BoardCardColor {
+  if (typeof value !== 'string') return 'default';
+  const lower = value.trim().toLowerCase();
+  if (!lower || lower === 'gray' || lower === 'grey' || lower === 'none' || lower === 'default') {
+    return 'default';
+  }
+  return (VALID_BOARD_CARD_COLORS as readonly string[]).includes(lower)
+    ? (lower as BoardCardColor)
+    : 'default';
+}
+
 export interface BaseViewConfig {
   type: 'table' | 'cards' | 'board' | 'list';
   name: string;
   limit?: number;
   columnLimit?: number; // Default max visible cards per column (default: 10)
+  cardWidth?: BoardCardWidth;
   filters?: {
     and?: (string | Record<string, any>)[];
     or?: (string | Record<string, any>)[];
@@ -109,6 +147,7 @@ export function parseBaseYaml(rawYaml: string): BaseConfig {
           type: (v.type === 'cards' || v.type === 'board' || v.type === 'list') ? v.type : 'table',
           name: v.name || (v.type === 'board' ? 'Board' : v.type === 'cards' ? 'Cards' : `Table ${idx + 1}`),
           columnLimit: typeof v.columnLimit === 'number' ? v.columnLimit : undefined,
+          cardWidth: normalizeBoardCardWidth(v.cardWidth),
           sort: Array.isArray(v.sort)
             ? v.sort.map((s: any) => ({
                 property: s.property,
@@ -513,6 +552,11 @@ export function stringifyBaseYaml(config: BaseConfig): string {
       vObj.columnLimit = v.columnLimit;
     }
 
+    const normalizedCardWidth = normalizeBoardCardWidth(v.cardWidth);
+    if (normalizedCardWidth) {
+      vObj.cardWidth = normalizedCardWidth;
+    }
+
     if (v.columnSize && typeof v.columnSize === 'object' && Object.keys(v.columnSize).length > 0) {
       vObj.columnSize = v.columnSize;
     }
@@ -594,7 +638,7 @@ export function stringifyBaseYaml(config: BaseConfig): string {
     // Preserve any custom view fields
     for (const [k, val] of Object.entries(v)) {
       if (
-        !['type', 'name', 'limit', 'columnLimit', 'order', 'columnSize', 'sort', 'boardSort', 'groupBy', 'swimlanes', 'filters'].includes(k) &&
+        !['type', 'name', 'limit', 'columnLimit', 'cardWidth', 'order', 'columnSize', 'sort', 'boardSort', 'groupBy', 'swimlanes', 'filters'].includes(k) &&
         val !== undefined
       ) {
         vObj[k] = val;

@@ -27,6 +27,7 @@ import {
   type BaseGroupBy,
   type BaseBoardSwimlaneConfig,
   type BaseBoardSwimlaneItem,
+  type BoardCardWidth,
 } from '../base/baseConfig';
 import {
   executeBaseQuery,
@@ -72,6 +73,7 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
   const [isFilterPopoverOpen, setIsFilterPopoverOpen] = useState(false);
   const [isColumnsModalOpen, setIsColumnsModalOpen] = useState(false);
   const [isBoardConfigModalOpen, setIsBoardConfigModalOpen] = useState(false);
+  const [boardConfigFocusSection, setBoardConfigFocusSection] = useState<'columns' | 'cardContent'>('columns');
   const [createNoteModal, setCreateNoteModal] = useState<{
     parentFolder: string;
     properties: FrontmatterProperty[];
@@ -500,7 +502,8 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
     newGroupBy: BaseGroupBy,
     newColumnLimit: number,
     newSwimlanes?: BaseBoardSwimlaneConfig,
-    newOrder?: string[]
+    newOrder?: string[],
+    newCardWidth?: BoardCardWidth
   ) => {
     const newViews = config.views.map((v, i) => {
       if (i !== safeViewIndex) return v;
@@ -516,6 +519,9 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
       }
       if (Array.isArray(newOrder) && newOrder.length > 0) {
         updated.order = newOrder;
+      }
+      if (newCardWidth) {
+        updated.cardWidth = newCardWidth;
       }
       return updated;
     });
@@ -773,7 +779,10 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
         isFilterPopoverOpen={isFilterPopoverOpen}
         onToggleFilterPopover={() => setIsFilterPopoverOpen((o) => !o)}
         onOpenColumnsModal={() => setIsColumnsModalOpen(true)}
-        onOpenBoardConfigModal={() => setIsBoardConfigModalOpen(true)}
+        onOpenBoardConfigModal={() => {
+          setBoardConfigFocusSection('columns');
+          setIsBoardConfigModalOpen(true);
+        }}
         availableProperties={vaultProperties}
         onSortChange={handleSortChange}
         onGroupByChange={handleGroupByChange}
@@ -818,6 +827,7 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
         availableProperties={vaultProperties}
         allNotes={queryResult?.records && queryResult.records.length > 0 ? queryResult.records : allFiles}
         displayNames={queryResult?.columnDisplayNames || {}}
+        initialFocusSection={boardConfigFocusSection}
         onSave={handleSaveBoardConfig}
       />
 
@@ -931,6 +941,10 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
             onRenameSwimlane={handleBoardRenameSwimlane}
             onDeleteSwimlane={handleBoardDeleteSwimlane}
             onUpdateConfig={handleUpdateActiveViewConfig}
+            onOpenCardConfig={() => {
+              setBoardConfigFocusSection('cardContent');
+              setIsBoardConfigModalOpen(true);
+            }}
           />
         ) : activeView.type === 'cards' ? (
           /* Cards View */

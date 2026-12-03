@@ -953,7 +953,23 @@
     "moveCard": "Move Card",
     "targetColumn": "Column",
     "targetSwimlane": "Swimlane",
-    "openNote": "Open Note"
+    "openNote": "Open Note",
+    "cardOptions": "Card Options",
+    "cardColor": "Card Color",
+    "configureCardContent": "Configure Card Content",
+    "colorDefault": "Gray (Default)",
+    "colorRed": "Red",
+    "colorGreen": "Green",
+    "colorYellow": "Yellow",
+    "colorBlue": "Blue",
+    "colorOrange": "Orange",
+    "cardWidth": "Card Width",
+    "cardWidthCompact": "Compact",
+    "cardWidthStandard": "Standard",
+    "cardWidthWide": "Wide",
+    "cardWidthDynamic": "Dynamic",
+    "fixedTopZone": "Fixed (Top)",
+    "anchoredBottomZone": "Bottom"
   },
   "error": {
     "resetView": "Reset View & Reload"

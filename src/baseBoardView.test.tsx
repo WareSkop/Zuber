@@ -6,7 +6,7 @@ import React, { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { parseBaseYaml, stringifyBaseYaml, type BaseConfig, type BaseViewConfig } from './base/baseConfig';
 import { executeBaseQuery, type BaseQueryResult, type BaseRecord } from './base/baseEngine';
-import { BaseBoardView } from './components/base/BaseBoardView';
+import { BaseBoardView, computeBoardColumnWidth } from './components/base/BaseBoardView';
 import { BaseToolbar } from './components/base/BaseToolbar';
 import { BaseBoardConfigModal } from './components/base/BaseBoardConfigModal';
 import { BaseColumnsModal } from './components/base/BaseColumnsModal';
@@ -1391,7 +1391,7 @@ views:
     expect(deadlineCheckbox).toBeTruthy();
     expect(tagsCheckbox).toBeTruthy();
 
-    // Toggle 'tags' and 'deadline' on
+    // Toggle 'tags' (anchored at bottom) and 'deadline' (middle zone) on
     await act(async () => {
       tagsCheckbox.click();
     });
@@ -1399,10 +1399,10 @@ views:
       deadlineCheckbox.click();
     });
 
-    // Currently selected order is ['priority', 'tags', 'deadline']. Move 'tags' up before 'priority'
-    const tagsRow = container.querySelector('.base-card-prop-config-item[data-prop-key="tags"]') as HTMLElement;
-    expect(tagsRow).toBeTruthy();
-    const moveUpBtn = tagsRow.querySelector('.card-prop-move-up') as HTMLButtonElement;
+    // Middle-zone selected order is ['priority', 'deadline']. Move 'deadline' up before 'priority'
+    const deadlineRow = container.querySelector('.base-card-prop-config-item[data-prop-key="deadline"]') as HTMLElement;
+    expect(deadlineRow).toBeTruthy();
+    const moveUpBtn = deadlineRow.querySelector('.card-prop-move-up') as HTMLButtonElement;
     expect(moveUpBtn).toBeTruthy();
     await act(async () => {
       moveUpBtn.click();
@@ -1418,13 +1418,13 @@ views:
       { property: 'status', columns: ['Offen', 'In Arbeit', 'Erledigt'] },
       10,
       undefined,
-      ['file.name', 'tags', 'priority', 'deadline']
+      ['file.name', 'deadline', 'priority', 'tags']
     );
 
-    // Verify BaseBoardView renders the properties listed in view.order on BaseBoardCard
+    // Verify BaseBoardView renders the properties in exact order with tags anchored at the bottom
     const updatedViewConfig = {
       ...viewConfig,
-      order: ['file.name', 'tags', 'priority', 'deadline'],
+      order: ['file.name', 'tags', 'deadline', 'priority'], // Even if tags is listed earlier in YAML, it renders at bottom
     };
     const record = createMockRecord(
       'Tasks/A.md',
@@ -1437,7 +1437,7 @@ views:
     const mockQueryResult: BaseQueryResult = {
       definition: { views: [updatedViewConfig] },
       view: updatedViewConfig,
-      columns: ['file.name', 'tags', 'priority', 'deadline'],
+      columns: ['file.name', 'tags', 'deadline', 'priority'],
       columnDisplayNames: { priority: 'Priorität', deadline: 'Frist' },
       records: [record],
       groups: [],
@@ -1456,6 +1456,16 @@ views:
 
     const card = container.querySelector('.base-board-card') as HTMLElement;
     expect(card).toBeTruthy();
+    // Verify zone order: top -> middle -> bottom
+    const zones = Array.from(card.querySelectorAll('[data-zone]')).map((el) => el.getAttribute('data-zone'));
+    expect(zones).toEqual(['top', 'middle', 'bottom']);
+    // Verify middle-zone property order matches view.order (excluding file.name and tags)
+    const propKeys = Array.from(card.querySelectorAll('.base-card-prop-row')).map((el) =>
+      el.getAttribute('data-prop-key')
+    );
+    expect(propKeys).toEqual(['deadline', 'priority']);
+    // Verify file.folder is NOT shown by default when not enabled in view.order
+    expect(card.querySelector('.base-card-folder')).toBeNull();
     expect(card.textContent).toContain('#urgent');
     expect(card.textContent).toContain('Priorität:');
     expect(card.textContent).toContain('Hoch');
@@ -2019,5 +2029,265 @@ views:
       expect(currentLinkInput.value).toBe(nextValue);
       expect(document.activeElement).toBe(linkInput);
     }
+  });
+
+  it('hides file.folder and tags by default on BaseBoardCard unless enabled, and renders file.folder in middle zone when enabled', async () => {
+    const record = createMockRecord(
+      'Projects/Alpha/Very Long Note Title That Should Truncate.md',
+      'Very Long Note Title That Should Truncate.md',
+      'Projects/Alpha',
+      ['backend', 'urgent'],
+      { status: 'Open', date: '2026-12-03', priority: 'High' },
+      1000
+    );
+
+    const viewMinimal: BaseViewConfig = {
+      type: 'board',
+      name: 'Board',
+      groupBy: { property: 'status', columns: ['Open'] },
+      order: ['file.name'],
+    };
+
+    await act(async () => {
+      root.render(
+        <BaseBoardView
+          queryResult={{
+            definition: { views: [viewMinimal] },
+            view: viewMinimal,
+            columns: ['file.name'],
+            columnDisplayNames: {},
+            records: [record],
+            groups: [],
+            totalCount: 1,
+          }}
+          view={viewMinimal}
+          onSelectNote={vi.fn()}
+        />
+      );
+    });
+
+    let card = container.querySelector('.base-board-card') as HTMLElement;
+    expect(card).toBeTruthy();
+    const titleEl = card.querySelector('.base-card-title') as HTMLElement;
+    expect(titleEl.textContent).toBe('Very Long Note Title That Should Truncate');
+    expect(titleEl.getAttribute('title')).toBe('Very Long Note Title That Should Truncate');
+    // Neither folder nor tags nor middle zone should render when only file.name is configured
+    expect(card.querySelector('[data-zone="middle"]')).toBeNull();
+    expect(card.querySelector('[data-zone="bottom"]')).toBeNull();
+    expect(card.textContent).not.toContain('Projects/Alpha');
+    expect(card.textContent).not.toContain('#backend');
+
+    // Now enable date, file.folder, priority, and tags
+    const viewRich: BaseViewConfig = {
+      ...viewMinimal,
+      order: ['file.name', 'date', 'file.folder', 'priority', 'tags'],
+    };
+    await act(async () => {
+      root.render(
+        <BaseBoardView
+          queryResult={{
+            definition: { views: [viewRich] },
+            view: viewRich,
+            columns: ['file.name', 'date', 'file.folder', 'priority', 'tags'],
+            columnDisplayNames: { 'file.folder': 'Ordner' },
+            records: [record],
+            groups: [],
+            totalCount: 1,
+          }}
+          view={viewRich}
+          onSelectNote={vi.fn()}
+        />
+      );
+    });
+
+    card = container.querySelector('.base-board-card') as HTMLElement;
+    const middleKeys = Array.from(card.querySelectorAll('.base-card-prop-row')).map((el) =>
+      el.getAttribute('data-prop-key')
+    );
+    expect(middleKeys).toEqual(['date', 'file.folder', 'priority']);
+    expect(card.querySelector('[data-prop-key="file.folder"]')?.textContent).toContain('Projects/Alpha');
+    const bottomZone = card.querySelector('[data-zone="bottom"]') as HTMLElement;
+    expect(bottomZone).toBeTruthy();
+    expect(bottomZone.textContent).toContain('#backend');
+    expect(bottomZone.textContent).toContain('#urgent');
+  });
+
+  it('opens desktop card context menu via button and right-click, persists cardColor in note frontmatter, and triggers Configure Card Content', async () => {
+    const getNoteSpy = vi.spyOn(api, 'getNote').mockResolvedValue({
+      path: 'Tasks/ColorNote.md',
+      name: 'ColorNote.md',
+      body: '# ColorNote\n',
+      properties: [{ key: 'status', value: 'Open', type: 'text' }],
+      frontmatter: { status: 'Open' },
+      tags: [],
+      links: [],
+      embeds: [],
+      headings: [],
+      updatedAt: 1000,
+    } as any);
+    const saveNoteSpy = vi.spyOn(api, 'saveNote').mockResolvedValue({} as any);
+    const onOpenCardConfig = vi.fn();
+    const onSelectNote = vi.fn();
+
+    const record = createMockRecord(
+      'Tasks/ColorNote.md',
+      'ColorNote.md',
+      'Tasks',
+      [],
+      { status: 'Open' },
+      1000
+    );
+    const view: BaseViewConfig = {
+      type: 'board',
+      name: 'Board',
+      groupBy: { property: 'status', columns: ['Open'] },
+      order: ['file.name'],
+    };
+
+    await act(async () => {
+      root.render(
+        <BaseBoardView
+          queryResult={{
+            definition: { views: [view] },
+            view,
+            columns: ['file.name'],
+            columnDisplayNames: {},
+            records: [record],
+            groups: [],
+            totalCount: 1,
+          }}
+          view={view}
+          onSelectNote={onSelectNote}
+          onOpenCardConfig={onOpenCardConfig}
+        />
+      );
+    });
+
+    // 1. Open context menu via ⋮ trigger button
+    const menuBtn = container.querySelector('.base-card-menu-btn') as HTMLButtonElement;
+    expect(menuBtn).toBeTruthy();
+    await act(async () => {
+      menuBtn.click();
+    });
+
+    const contextMenu = document.body.querySelector('.base-card-context-menu') as HTMLElement;
+    expect(contextMenu).toBeTruthy();
+
+    // Select Blue color
+    const blueOption = contextMenu.querySelector('[data-card-color-option="blue"]') as HTMLButtonElement;
+    expect(blueOption).toBeTruthy();
+    await act(async () => {
+      blueOption.click();
+    });
+
+    // Optimistic class applied & persisted to frontmatter
+    const card = container.querySelector('.base-board-card') as HTMLElement;
+    expect(card.getAttribute('data-card-color')).toBe('blue');
+    expect(card.classList.contains('base-board-card--color-blue')).toBe(true);
+    expect(saveNoteSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: 'Tasks/ColorNote.md',
+        properties: expect.arrayContaining([
+          { key: 'status', value: 'Open', type: 'text' },
+          { key: 'cardColor', value: 'blue', type: 'text' },
+        ]),
+        forceOverwrite: true,
+      })
+    );
+
+    // 2. Open context menu via right-click (contextmenu) and reset to Gray (Default)
+    getNoteSpy.mockResolvedValueOnce({
+      path: 'Tasks/ColorNote.md',
+      name: 'ColorNote.md',
+      body: '# ColorNote\n',
+      properties: [
+        { key: 'status', value: 'Open', type: 'text' },
+        { key: 'cardColor', value: 'blue', type: 'text' },
+      ],
+      frontmatter: { status: 'Open', cardColor: 'blue' },
+      tags: [],
+      links: [],
+      embeds: [],
+      headings: [],
+      updatedAt: 2000,
+    } as any);
+
+    await act(async () => {
+      card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 140 }));
+    });
+
+    const resetMenu = document.body.querySelector('.base-card-context-menu') as HTMLElement;
+    expect(resetMenu).toBeTruthy();
+    const defaultOption = resetMenu.querySelector('[data-card-color-option="default"]') as HTMLButtonElement;
+    await act(async () => {
+      defaultOption.click();
+    });
+
+    expect(card.getAttribute('data-card-color')).toBe('default');
+    const lastSaveCall = saveNoteSpy.mock.calls[saveNoteSpy.mock.calls.length - 1][0];
+    expect((lastSaveCall.properties || []).some((p: any) => p.key === 'cardColor')).toBe(false);
+
+    // 3. Reopen context menu and click Configure Card Content
+    await act(async () => {
+      menuBtn.click();
+    });
+    const configBtn = document.body.querySelector('.base-card-context-configure-btn') as HTMLButtonElement;
+    expect(configBtn).toBeTruthy();
+    await act(async () => {
+      configBtn.click();
+    });
+    expect(onOpenCardConfig).toHaveBeenCalledTimes(1);
+
+    getNoteSpy.mockRestore();
+    saveNoteSpy.mockRestore();
+  });
+
+  it('computes fixed and dynamic board column widths and saves cardWidth in BaseBoardConfigModal', async () => {
+    expect(computeBoardColumnWidth('compact', 1200, 4)).toBe(220);
+    expect(computeBoardColumnWidth('standard', 1200, 4)).toBe(290);
+    expect(computeBoardColumnWidth('wide', 1200, 4)).toBe(380);
+    // Dynamic with 1200px container, 3 columns: (1200 - 32 - 32) / 3 = 378
+    expect(computeBoardColumnWidth('dynamic', 1200, 3, false)).toBe(378);
+    // Dynamic enforces 220px minimum floor when many columns are present
+    expect(computeBoardColumnWidth('dynamic', 800, 10, false)).toBe(220);
+
+    const handleSave = vi.fn();
+    const viewConfig: BaseViewConfig = {
+      type: 'board',
+      name: 'Width Board',
+      groupBy: { property: 'status', columns: ['Open', 'Done'] },
+      columnLimit: 10,
+    };
+
+    await act(async () => {
+      root.render(
+        <BaseBoardConfigModal
+          isOpen={true}
+          onClose={vi.fn()}
+          view={viewConfig}
+          availableProperties={[{ key: 'status', label: 'Status' }]}
+          onSave={handleSave}
+        />
+      );
+    });
+
+    const dynamicBtn = container.querySelector('[data-card-width-option="dynamic"]') as HTMLButtonElement;
+    expect(dynamicBtn).toBeTruthy();
+    await act(async () => {
+      dynamicBtn.click();
+    });
+
+    const saveBtn = container.querySelector('.base-board-config-modal .primary-btn') as HTMLButtonElement;
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    expect(handleSave).toHaveBeenCalledWith(
+      { property: 'status', columns: ['Open', 'Done'] },
+      10,
+      undefined,
+      undefined,
+      'dynamic'
+    );
   });
 });

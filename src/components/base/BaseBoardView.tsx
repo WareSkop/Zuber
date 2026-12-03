@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Plus,
   Check,
@@ -8,6 +9,8 @@ import {
   Edit2,
   Trash2,
   FileText,
+  SlidersHorizontal,
+  Palette,
 } from 'lucide-react';
 import type {
   BaseQueryResult,
@@ -16,12 +19,16 @@ import type {
   BaseBoardSwimlaneRow as BaseBoardSwimlaneRowData,
 } from '../../base/baseEngine';
 import { getPropertyValue, groupBoard2D, sortColumnNotes } from '../../base/baseEngine';
-import type {
-  BaseConfig,
-  BaseViewConfig,
-  BaseBoardColumnConfig,
-  BaseBoardSwimlaneItem,
-  BoardColumnSortRule,
+import {
+  normalizeBoardCardColor,
+  normalizeBoardCardWidth,
+  type BaseConfig,
+  type BaseViewConfig,
+  type BaseBoardColumnConfig,
+  type BaseBoardSwimlaneItem,
+  type BoardColumnSortRule,
+  type BoardCardColor,
+  type BoardCardWidth,
 } from '../../base/baseConfig';
 import { useTranslation } from '../../i18n';
 import { api } from '../../api';
@@ -29,6 +36,47 @@ import { BaseBoardColumn, type BaseBoardColumnData } from './BaseBoardColumn';
 import { BaseBoardSwimlaneRow } from './BaseBoardSwimlaneRow';
 import { BaseBoardSortPopover } from './BaseBoardSortPopover';
 import { BottomSheet, useIsMobile } from '../BottomSheet';
+
+export const BOARD_CARD_WIDTH_PX: Record<Exclude<BoardCardWidth, 'dynamic'>, number> = {
+  compact: 220,
+  standard: 290,
+  wide: 380,
+};
+
+export const BOARD_DYNAMIC_MIN_COL_WIDTH = 220;
+
+export function computeBoardColumnWidth(
+  cardWidth: BoardCardWidth | undefined,
+  containerWidth: number,
+  columnCount: number,
+  is2D = false
+): number {
+  const mode = normalizeBoardCardWidth(cardWidth) || 'standard';
+  if (mode !== 'dynamic') {
+    return BOARD_CARD_WIDTH_PX[mode];
+  }
+  if (!containerWidth || containerWidth <= 0) {
+    return BOARD_CARD_WIDTH_PX.standard;
+  }
+  const safeCols = Math.max(1, columnCount);
+  const horizontalChrome = is2D ? 60 : 32;
+  const gapTotal = Math.max(0, safeCols - 1) * 16;
+  const raw = Math.floor((containerWidth - horizontalChrome - gapTotal) / safeCols);
+  return Math.max(BOARD_DYNAMIC_MIN_COL_WIDTH, raw);
+}
+
+const CARD_COLOR_OPTIONS: {
+  value: BoardCardColor;
+  labelKey: string;
+  fallback: string;
+}[] = [
+  { value: 'default', labelKey: 'board.colorDefault', fallback: 'Gray (Default)' },
+  { value: 'red', labelKey: 'board.colorRed', fallback: 'Red' },
+  { value: 'green', labelKey: 'board.colorGreen', fallback: 'Green' },
+  { value: 'yellow', labelKey: 'board.colorYellow', fallback: 'Yellow' },
+  { value: 'blue', labelKey: 'board.colorBlue', fallback: 'Blue' },
+  { value: 'orange', labelKey: 'board.colorOrange', fallback: 'Orange' },
+];
 
 export interface BaseBoardViewProps {
   queryResult: BaseQueryResult;
@@ -46,6 +94,7 @@ export interface BaseBoardViewProps {
   onRenameSwimlane?: (oldName: string, newName: string) => void;
   onDeleteSwimlane?: (laneName: string) => void;
   onUpdateConfig?: (updatedView: BaseViewConfig) => void;
+  onOpenCardConfig?: () => void;
 }
 
 export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
@@ -64,6 +113,7 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
   onRenameSwimlane,
   onDeleteSwimlane,
   onUpdateConfig,
+  onOpenCardConfig,
 }) => {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -150,7 +200,66 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
     colKey: string;
     anchorEl: HTMLElement;
   } | null>(null);
-  const [moveCardRecord, setMoveCardRecord] = useState<BaseRecord | null>(null);
+  const [cardMenuState, setCardMenuState] = useState<{
+    record: BaseRecord;
+    position?: { x: number; y: number } | null;
+  } | null>(null);
+  const cardMenuRef = useRef<HTMLDivElement>(null);
+  const boardContainerRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(0);
+
+  // Track board container width for dynamic card width mode
+  useEffect(() => {
+    const el = boardContainerRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const next = el.clientWidth;
+      if (next > 0) {
+        setContainerWidth((prev) => (prev === next ? prev : next));
+      }
+    };
+
+    measure();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const w = Math.floor(entry.contentRect.width);
+          if (w > 0) {
+            setContainerWidth((prev) => (prev === w ? prev : w));
+          }
+        }
+      });
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+
+  // Close desktop card context menu on outside click or Escape
+  useEffect(() => {
+    if (!cardMenuState || isMobile) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (cardMenuRef.current && !cardMenuRef.current.contains(e.target as Node)) {
+        setCardMenuState(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setCardMenuState(null);
+      }
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [cardMenuState, isMobile]);
 
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -770,10 +879,48 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
       ? board2DData.columns.filter((c) => c.key.toLowerCase() === activeColObj.key.toLowerCase())
       : board2DData?.columns || [];
 
+  const effectiveCardWidth: BoardCardWidth =
+    normalizeBoardCardWidth(view.cardWidth) || 'standard';
+  const visibleDesktopColumnCount =
+    is2D && board2DData ? board2DData.columns.length : columnsData.length;
+  const computedColWidth = computeBoardColumnWidth(
+    effectiveCardWidth,
+    containerWidth,
+    visibleDesktopColumnCount,
+    is2D
+  );
+
+  const getEffectiveCardColor = useCallback(
+    (rec: BaseRecord): BoardCardColor => {
+      const val = getEffectivePropValue(rec, 'cardColor');
+      return normalizeBoardCardColor(val);
+    },
+    [optimisticOverrides]
+  );
+
+  const handleOpenCardContextMenu = useCallback(
+    (record: BaseRecord, position?: { x: number; y: number } | null) => {
+      setCardMenuState({ record, position: position ?? null });
+    },
+    []
+  );
+
+  const handleChangeCardColor = async (record: BaseRecord, color: BoardCardColor) => {
+    const nextVal = color === 'default' ? '' : color;
+    await updateNoteProperties(record.file.path, [{ prop: 'cardColor', value: nextVal }]);
+  };
+
   return (
     <>
       <div
-        className={`base-board-container ${is2D && board2DData ? 'base-board-2d-container' : ''} ${isMobile ? 'is-mobile-single-col' : ''} scroller`}
+        ref={boardContainerRef}
+        className={`base-board-container ${is2D && board2DData ? 'base-board-2d-container' : ''} ${isMobile ? 'is-mobile-single-col' : ''} base-board-width-${effectiveCardWidth} scroller`}
+        data-card-width={effectiveCardWidth}
+        style={
+          !isMobile
+            ? ({ '--board-col-width': `${computedColWidth}px` } as React.CSSProperties)
+            : undefined
+        }
         onDragEnd={() => {
           setDraggingPath(null);
           setDragOverCol(null);
@@ -953,7 +1100,9 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
                   }}
                   columnSortRules={columnSortRules}
                   onOpenSort={(colKey, anchorEl) => setActiveSortCol({ colKey, anchorEl })}
-                  onOpenMoveSheet={setMoveCardRecord}
+                  getCardColor={getEffectiveCardColor}
+                  onOpenMoveSheet={(rec) => handleOpenCardContextMenu(rec, null)}
+                  onOpenCardContextMenu={handleOpenCardContextMenu}
                 />
               ))}
             </div>
@@ -1001,7 +1150,9 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
               onOpenSort={(colKey, anchorEl) => setActiveSortCol({ colKey, anchorEl })}
               onSortChange={(rule) => handleColumnSortChange(col.key, rule)}
               cardProperties={columns}
-              onOpenMoveSheet={setMoveCardRecord}
+              getCardColor={getEffectiveCardColor}
+              onOpenMoveSheet={(rec) => handleOpenCardContextMenu(rec, null)}
+              onOpenCardContextMenu={handleOpenCardContextMenu}
             />
           ))
         )}
@@ -1104,12 +1255,113 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
         />
       )}
 
-      {moveCardRecord && (() => {
+      {/* Desktop Floating Card Context Menu */}
+      {!isMobile && cardMenuState && (() => {
+        const liveRecord =
+          allRecords.find((r) => r.file.path === cardMenuState.record.file.path) ||
+          cardMenuState.record;
+        const currentColor = getEffectiveCardColor(liveRecord);
+        const menuWidth = 228;
+        const menuHeight = 260;
+        const rawX = cardMenuState.position?.x ?? 100;
+        const rawY = cardMenuState.position?.y ?? 100;
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const clampedLeft = Math.max(8, Math.min(rawX, vw - menuWidth - 8));
+        const clampedTop = Math.max(8, Math.min(rawY, vh - menuHeight - 8));
+
+        const menuContent = (
+          <div
+            ref={cardMenuRef}
+            className="base-card-context-menu"
+            role="menu"
+            aria-label={t('board.cardOptions', 'Karten-Optionen')}
+            style={{ left: `${clampedLeft}px`, top: `${clampedTop}px` }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <div className="base-card-context-menu-section">
+              <div className="base-card-context-menu-label">
+                <Palette size={12} />
+                <span>{t('board.cardColor', 'Kartenfarbe')}</span>
+              </div>
+              <div className="base-card-color-grid">
+                {CARD_COLOR_OPTIONS.map((opt) => {
+                  const isActive = currentColor === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      className={`base-card-color-option ${isActive ? 'is-active' : ''}`}
+                      data-card-color-option={opt.value}
+                      onClick={async () => {
+                        setCardMenuState(null);
+                        await handleChangeCardColor(liveRecord, opt.value);
+                      }}
+                    >
+                      <span
+                        className={`base-card-color-swatch base-card-color-swatch--${opt.value}`}
+                      />
+                      <span className="base-card-color-label">
+                        {t(opt.labelKey, opt.fallback)}
+                      </span>
+                      {isActive && <Check size={12} className="base-card-color-check" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="base-card-context-menu-divider" />
+
+            <div className="base-card-context-menu-section">
+              {onOpenCardConfig && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="base-dropdown-item base-card-context-configure-btn"
+                  onClick={() => {
+                    setCardMenuState(null);
+                    onOpenCardConfig();
+                  }}
+                >
+                  <SlidersHorizontal size={13} />
+                  <span>{t('board.configureCardContent', 'Karten-Inhalt anpassen')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                className="base-dropdown-item base-card-context-open-btn"
+                onClick={() => {
+                  const targetPath = liveRecord.file.path;
+                  setCardMenuState(null);
+                  onSelectNote(targetPath);
+                }}
+              >
+                <FileText size={13} />
+                <span>{t('board.openNote', 'Notiz öffnen')}</span>
+              </button>
+            </div>
+          </div>
+        );
+
+        return typeof document !== 'undefined'
+          ? createPortal(menuContent, document.body)
+          : menuContent;
+      })()}
+
+      {/* Mobile Card Context & Move BottomSheet */}
+      {isMobile && cardMenuState && (() => {
         const liveMoveRecord =
-          allRecords.find((r) => r.file.path === moveCardRecord.file.path) || moveCardRecord;
+          allRecords.find((r) => r.file.path === cardMenuState.record.file.path) ||
+          cardMenuState.record;
         const cardTitle = liveMoveRecord.file.name
           ? liveMoveRecord.file.name.replace(/\.md$/i, '')
           : liveMoveRecord.file.path;
+        const currentColor = getEffectiveCardColor(liveMoveRecord);
         const curColVal = String(getEffectivePropValue(liveMoveRecord, groupByProp) || '');
         const curLaneVal = swimlaneProp
           ? String(getEffectivePropValue(liveMoveRecord, swimlaneProp) || '')
@@ -1118,10 +1370,42 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
 
         return (
           <BottomSheet
-            isOpen={Boolean(moveCardRecord)}
-            onClose={() => setMoveCardRecord(null)}
+            isOpen={Boolean(cardMenuState)}
+            onClose={() => setCardMenuState(null)}
             title={`${t('board.moveCard', 'Move Card')}: ${cardTitle}`}
           >
+            {/* Card Color Section */}
+            <div className="bottom-sheet-section">
+              <div className="bottom-sheet-section-label">
+                {t('board.cardColor', 'Kartenfarbe')}
+              </div>
+              <div className="base-card-color-grid base-card-color-grid--mobile">
+                {CARD_COLOR_OPTIONS.map((opt) => {
+                  const isActive = currentColor === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`base-card-color-option ${isActive ? 'is-active' : ''}`}
+                      data-card-color-option={opt.value}
+                      onClick={async () => {
+                        await handleChangeCardColor(liveMoveRecord, opt.value);
+                        setCardMenuState(null);
+                      }}
+                    >
+                      <span
+                        className={`base-card-color-swatch base-card-color-swatch--${opt.value}`}
+                      />
+                      <span className="base-card-color-label">
+                        {t(opt.labelKey, opt.fallback)}
+                      </span>
+                      {isActive && <Check size={14} className="base-card-color-check" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="bottom-sheet-section">
               <div className="bottom-sheet-section-label">
                 {t('board.targetColumn', 'Column')} ({colPropDisplayName})
@@ -1143,7 +1427,7 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
                         { prop: groupByProp, value: targetVal },
                       ]);
                       if (!is2D) {
-                        setMoveCardRecord(null);
+                        setCardMenuState(null);
                       }
                     }}
                   >
@@ -1188,12 +1472,27 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
             )}
 
             <div className="bottom-sheet-section">
+              {onOpenCardConfig && (
+                <button
+                  type="button"
+                  className="bottom-sheet-action-btn base-card-context-configure-btn"
+                  onClick={() => {
+                    setCardMenuState(null);
+                    onOpenCardConfig();
+                  }}
+                >
+                  <SlidersHorizontal size={16} />
+                  <span className="bottom-sheet-action-label">
+                    {t('board.configureCardContent', 'Karten-Inhalt anpassen')}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 className="bottom-sheet-action-btn bottom-sheet-open-note-btn"
                 onClick={() => {
                   const targetPath = liveMoveRecord.file.path;
-                  setMoveCardRecord(null);
+                  setCardMenuState(null);
                   onSelectNote(targetPath);
                 }}
               >

@@ -953,7 +953,23 @@
     "moveCard": "Karte verschieben",
     "targetColumn": "Spalte",
     "targetSwimlane": "Swimlane",
-    "openNote": "Notiz öffnen"
+    "openNote": "Notiz öffnen",
+    "cardOptions": "Karten-Optionen",
+    "cardColor": "Kartenfarbe",
+    "configureCardContent": "Karten-Inhalt anpassen",
+    "colorDefault": "Grau (Standard)",
+    "colorRed": "Rot",
+    "colorGreen": "Grün",
+    "colorYellow": "Gelb",
+    "colorBlue": "Blau",
+    "colorOrange": "Orange",
+    "cardWidth": "Kartenbreite",
+    "cardWidthCompact": "Kompakt",
+    "cardWidthStandard": "Standard",
+    "cardWidthWide": "Breit",
+    "cardWidthDynamic": "Dynamisch",
+    "fixedTopZone": "Fixiert (Oben)",
+    "anchoredBottomZone": "Unten"
   },
   "error": {
     "resetView": "Ansicht zurücksetzen & neu laden"

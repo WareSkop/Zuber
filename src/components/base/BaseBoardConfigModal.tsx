@@ -1,11 +1,13 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Kanban, X, ArrowUp, ArrowDown, Plus, Trash2, CheckSquare, Square, GripVertical } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Kanban, X, ArrowUp, ArrowDown, Plus, Trash2, CheckSquare, Square, GripVertical, Lock } from 'lucide-react';
 import {
   extractPropertyValues,
   extractVaultProperties,
+  normalizeBoardCardWidth,
   type BaseViewConfig,
   type BaseGroupBy,
   type BaseBoardSwimlaneConfig,
+  type BoardCardWidth,
 } from '../../base/baseConfig';
 import { useTranslation } from '../../i18n';
 import { BottomSheet, useIsMobile } from '../BottomSheet';
@@ -17,11 +19,13 @@ export interface BaseBoardConfigModalProps {
   availableProperties: { key: string; label: string }[];
   allNotes?: any[];
   displayNames?: Record<string, string>;
+  initialFocusSection?: 'columns' | 'cardContent';
   onSave: (
     newGroupBy: BaseGroupBy,
     newColumnLimit: number,
     newSwimlanes?: BaseBoardSwimlaneConfig,
-    newOrder?: string[]
+    newOrder?: string[],
+    newCardWidth?: BoardCardWidth
   ) => void;
 }
 
@@ -172,34 +176,45 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
   availableProperties,
   allNotes = [],
   displayNames = {},
+  initialFocusSection,
   onSave,
 }) => {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const cardPropsSectionRef = useRef<HTMLDivElement>(null);
 
   const [property, setProperty] = useState<string>('status');
   const [columns, setColumns] = useState<ColumnItem[]>([]);
   const [columnLimit, setColumnLimit] = useState<number>(10);
+  const [cardWidth, setCardWidth] = useState<BoardCardWidth>('standard');
+  const [cardWidthDirty, setCardWidthDirty] = useState<boolean>(false);
   const [newColName, setNewColName] = useState<string>('');
 
   const [swimlaneProperty, setSwimlaneProperty] = useState<string>('');
   const [swimlanes, setSwimlanes] = useState<SwimlaneItem[]>([]);
   const [newSwimlaneName, setNewSwimlaneName] = useState<string>('');
 
-  const [cardOrder, setCardOrder] = useState<string[]>(['file.name']);
+  const [middleFieldsOrder, setMiddleFieldsOrder] = useState<string[]>([]);
+  const [showTagsBottom, setShowTagsBottom] = useState<boolean>(false);
   const [orderDirty, setOrderDirty] = useState<boolean>(false);
   const [draggedCardPropIndex, setDraggedCardPropIndex] = useState<number | null>(null);
 
   // Merge availableProperties with frontmatter properties detected from allNotes (matching base records)
-  const detectedCardProperties = useMemo(() => {
+  // Excludes fixed top ('file.name'), bottom ('tags'), and visual metadata ('cardColor' unless explicitly in order)
+  const detectedMiddleProperties = useMemo(() => {
     const map = new Map<string, string>();
-    map.set('tags', displayNames['tags'] || 'Tags (tags)');
     map.set('file.folder', displayNames['file.folder'] || t('base.folderPropertyLabel'));
+
+    const isExcluded = (k: string) => {
+      if (!k || k === 'file.name' || k === 'tags') return true;
+      if (k.toLowerCase() === 'cardcolor' && !middleFieldsOrder.includes(k)) return true;
+      return false;
+    };
 
     // Properties from matching notes / records
     const extracted = extractVaultProperties(allNotes);
     for (const p of extracted) {
-      if (p.key && p.key !== 'file.name') {
+      if (!isExcluded(p.key)) {
         map.set(p.key, displayNames[p.key] || p.label || p.key);
       }
     }
@@ -209,19 +224,16 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
       if (n && n.properties && !Array.isArray(n.properties) && typeof n.properties === 'object') {
         for (const k of Object.keys(n.properties)) {
           const clean = k.trim();
-          if (clean && clean !== 'file.name' && !map.has(clean)) {
+          if (!isExcluded(clean) && !map.has(clean)) {
             map.set(clean, displayNames[clean] || clean);
           }
         }
-      }
-      if (n && Array.isArray(n.tags) && n.tags.length > 0 && !map.has('tags')) {
-        map.set('tags', displayNames['tags'] || 'Tags (tags)');
       }
     }
 
     // Properties from availableProperties prop
     for (const p of availableProperties || []) {
-      if (p.key && p.key !== 'file.name' && !map.has(p.key)) {
+      if (!isExcluded(p.key) && !map.has(p.key)) {
         map.set(p.key, displayNames[p.key] || p.label || p.key);
       }
     }
@@ -231,7 +243,7 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
       result.push({ key, label });
     }
     return result;
-  }, [allNotes, availableProperties, displayNames]);
+  }, [allNotes, availableProperties, displayNames, middleFieldsOrder, t]);
 
   useEffect(() => {
     if (isOpen) {
@@ -246,6 +258,8 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
       setColumns(stringCols);
 
       setColumnLimit(view.columnLimit || 10);
+      setCardWidth(normalizeBoardCardWidth(view.cardWidth) || 'standard');
+      setCardWidthDirty(false);
       setNewColName('');
 
       const initialSwimlaneProp = view.swimlanes?.property || '';
@@ -260,16 +274,21 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
       setSwimlanes(laneItems);
       setNewSwimlaneName('');
 
-      const initialOrder =
-        Array.isArray(view.order) && view.order.length > 0
-          ? view.order.includes('file.name')
-            ? [...view.order]
-            : ['file.name', ...view.order]
-          : ['file.name'];
-      setCardOrder(initialOrder);
+      const rawOrder = Array.isArray(view.order) ? view.order : [];
+      setMiddleFieldsOrder(rawOrder.filter((k) => k !== 'file.name' && k !== 'tags'));
+      setShowTagsBottom(rawOrder.includes('tags'));
       setOrderDirty(false);
     }
   }, [isOpen, view]);
+
+  useEffect(() => {
+    if (isOpen && initialFocusSection === 'cardContent' && cardPropsSectionRef.current) {
+      const el = cardPropsSectionRef.current;
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+  }, [isOpen, initialFocusSection]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -283,16 +302,14 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Build ordered list of card properties (excluding 'file.name' which is always the card title)
-  const selectedCardProps = cardOrder.filter((k) => k !== 'file.name');
-  const selectedCardPropsSet = new Set(selectedCardProps);
+  const selectedMiddleSet = new Set(middleFieldsOrder);
 
-  const allCardPropertyItems = useMemo(() => {
+  const allMiddlePropertyItems = useMemo(() => {
     const items: { key: string; label: string; isVisible: boolean }[] = [];
 
-    // 1. Visible properties first in their configured order
-    for (const key of selectedCardProps) {
-      const found = detectedCardProperties.find((p) => p.key === key);
+    // 1. Visible middle-zone properties first in their configured order
+    for (const key of middleFieldsOrder) {
+      const found = detectedMiddleProperties.find((p) => p.key === key);
       items.push({
         key,
         label: displayNames[key] || found?.label || key,
@@ -300,9 +317,9 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
       });
     }
 
-    // 2. Remaining detected properties
-    for (const p of detectedCardProperties) {
-      if (!selectedCardPropsSet.has(p.key)) {
+    // 2. Remaining detected middle-zone properties
+    for (const p of detectedMiddleProperties) {
+      if (!selectedMiddleSet.has(p.key)) {
         items.push({
           key: p.key,
           label: displayNames[p.key] || p.label || p.key,
@@ -312,7 +329,7 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
     }
 
     return items;
-  }, [selectedCardProps, detectedCardProperties, displayNames]);
+  }, [middleFieldsOrder, detectedMiddleProperties, displayNames]);
 
   if (!isOpen) return null;
 
@@ -407,24 +424,26 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
 
   const handleToggleCardProperty = (key: string) => {
     setOrderDirty(true);
-    setCardOrder((prev) => {
-      const withoutFileName = prev.filter((k) => k !== 'file.name');
-      if (withoutFileName.includes(key)) {
-        return ['file.name', ...withoutFileName.filter((k) => k !== key)];
-      } else {
-        return ['file.name', ...withoutFileName, key];
+    if (key === 'tags') {
+      setShowTagsBottom((prev) => !prev);
+      return;
+    }
+    setMiddleFieldsOrder((prev) => {
+      if (prev.includes(key)) {
+        return prev.filter((k) => k !== key);
       }
+      return [...prev, key];
     });
   };
 
   const handleMoveCardProperty = (indexInSelected: number, direction: 'up' | 'down') => {
     const targetIdx = direction === 'up' ? indexInSelected - 1 : indexInSelected + 1;
-    if (targetIdx < 0 || targetIdx >= selectedCardProps.length) return;
+    if (targetIdx < 0 || targetIdx >= middleFieldsOrder.length) return;
     setOrderDirty(true);
-    const nextSelected = [...selectedCardProps];
+    const nextSelected = [...middleFieldsOrder];
     const [moved] = nextSelected.splice(indexInSelected, 1);
     nextSelected.splice(targetIdx, 0, moved);
-    setCardOrder(['file.name', ...nextSelected]);
+    setMiddleFieldsOrder(nextSelected);
   };
 
   const handleDragStartCardProperty = (indexInSelected: number) => {
@@ -434,13 +453,13 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
   const handleDragOverCardProperty = (e: React.DragEvent, targetIdx: number) => {
     e.preventDefault();
     if (draggedCardPropIndex === null || draggedCardPropIndex === targetIdx) return;
-    if (draggedCardPropIndex >= selectedCardProps.length || targetIdx >= selectedCardProps.length) return;
+    if (draggedCardPropIndex >= middleFieldsOrder.length || targetIdx >= middleFieldsOrder.length) return;
     setOrderDirty(true);
-    const nextSelected = [...selectedCardProps];
+    const nextSelected = [...middleFieldsOrder];
     const [moved] = nextSelected.splice(draggedCardPropIndex, 1);
     nextSelected.splice(targetIdx, 0, moved);
     setDraggedCardPropIndex(targetIdx);
-    setCardOrder(['file.name', ...nextSelected]);
+    setMiddleFieldsOrder(nextSelected);
   };
 
   const handleDragEndCardProperty = () => {
@@ -482,26 +501,30 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
       };
     }
 
-    const finalOrder = ['file.name', ...cardOrder.filter((k) => k !== 'file.name')];
-    if (orderDirty || view.order !== undefined) {
+    const finalOrder = [
+      'file.name',
+      ...middleFieldsOrder,
+      ...(showTagsBottom ? ['tags'] : []),
+    ];
+    const shouldPassOrder = orderDirty || view.order !== undefined;
+    const shouldPassWidth = cardWidthDirty || view.cardWidth !== undefined;
+    const groupByPayload: BaseGroupBy = {
+      property: property.trim() || 'status',
+      columns: finalCols,
+    };
+
+    if (shouldPassWidth) {
       onSave(
-        {
-          property: property.trim() || 'status',
-          columns: finalCols,
-        },
+        groupByPayload,
         finalLimit,
         finalSwimlanes,
-        finalOrder
+        shouldPassOrder ? finalOrder : view.order,
+        cardWidth
       );
+    } else if (shouldPassOrder) {
+      onSave(groupByPayload, finalLimit, finalSwimlanes, finalOrder);
     } else {
-      onSave(
-        {
-          property: property.trim() || 'status',
-          columns: finalCols,
-        },
-        finalLimit,
-        finalSwimlanes
-      );
+      onSave(groupByPayload, finalLimit, finalSwimlanes);
     }
     onClose();
   };
@@ -602,6 +625,38 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
                   }}
                 />
               </div>
+
+              {/* 4. Card Width Mode */}
+              <div className="base-config-field-group base-board-card-width-section">
+                <label className="base-config-label">
+                  {t('board.cardWidth', 'Kartenbreite')}:
+                </label>
+                <div className="base-board-width-segmented" role="radiogroup" aria-label={t('board.cardWidth', 'Kartenbreite')}>
+                  {(
+                    [
+                      { value: 'compact', label: t('board.cardWidthCompact', 'Kompakt') },
+                      { value: 'standard', label: t('board.cardWidthStandard', 'Standard') },
+                      { value: 'wide', label: t('board.cardWidthWide', 'Breit') },
+                      { value: 'dynamic', label: t('board.cardWidthDynamic', 'Dynamisch') },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={cardWidth === opt.value}
+                      data-card-width-option={opt.value}
+                      className={`base-board-width-btn ${cardWidth === opt.value ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setCardWidth(opt.value);
+                        setCardWidthDirty(true);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* RIGHT COLUMN: Horizontal Swimlanes */}
@@ -688,7 +743,10 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
               )}
 
               {/* Card Content / Properties Configuration Section */}
-              <div className="base-config-field-group base-board-card-properties-section">
+              <div
+                ref={cardPropsSectionRef}
+                className="base-config-field-group base-board-card-properties-section"
+              >
                 <label className="base-config-label">
                   {t('base.cardProperties', 'Karten-Inhalte')}:
                 </label>
@@ -700,9 +758,30 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
                 </p>
 
                 <div className="base-columns-checklist base-board-card-props-list scroller">
-                  {allCardPropertyItems.map((prop) => {
+                  {/* Fixed Top Zone: file.name */}
+                  <div
+                    className="base-column-item base-card-prop-config-item visible is-fixed-zone"
+                    data-prop-key="file.name"
+                  >
+                    <div className="base-column-left">
+                      <span className="base-col-drag-spacer">
+                        <Lock size={12} />
+                      </span>
+                      <span className="base-col-name">
+                        {displayNames['file.name'] || 'file.name'}
+                      </span>
+                    </div>
+                    <div className="base-card-prop-config-right">
+                      <span className="base-card-zone-badge">
+                        {t('board.fixedTopZone', 'Fixiert (Oben)')}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Configurable Middle Zone: ordered fields */}
+                  {allMiddlePropertyItems.map((prop) => {
                     const isOrderable = prop.isVisible;
-                    const selectedIdx = isOrderable ? selectedCardProps.indexOf(prop.key) : -1;
+                    const selectedIdx = isOrderable ? middleFieldsOrder.indexOf(prop.key) : -1;
 
                     return (
                       <div
@@ -770,7 +849,7 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
                               <button
                                 type="button"
                                 className="col-move-btn card-prop-move-down"
-                                disabled={selectedIdx >= selectedCardProps.length - 1}
+                                disabled={selectedIdx >= middleFieldsOrder.length - 1}
                                 onClick={() => handleMoveCardProperty(selectedIdx, 'down')}
                                 title="Nach unten"
                               >
@@ -782,6 +861,49 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
                       </div>
                     );
                   })}
+
+                  {/* Anchored Bottom Zone: tags */}
+                  <div
+                    className={`base-column-item base-card-prop-config-item is-bottom-zone ${
+                      showTagsBottom ? 'visible' : ''
+                    }`}
+                    data-prop-key="tags"
+                  >
+                    <div className="base-column-left">
+                      <span className="base-col-drag-spacer" />
+                      <button
+                        type="button"
+                        className="base-checkbox-toggle card-prop-checkbox"
+                        data-prop-key="tags"
+                        aria-checked={showTagsBottom}
+                        role="checkbox"
+                        onClick={() => handleToggleCardProperty('tags')}
+                        title={
+                          showTagsBottom
+                            ? 'Eigenschaft auf Karte ausblenden'
+                            : 'Eigenschaft auf Karte anzeigen'
+                        }
+                      >
+                        {showTagsBottom ? (
+                          <CheckSquare size={16} className="checked-icon" />
+                        ) : (
+                          <Square size={16} className="unchecked-icon" />
+                        )}
+                      </button>
+                      <span
+                        className="base-col-name"
+                        onClick={() => handleToggleCardProperty('tags')}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        {displayNames['tags'] || 'Tags (tags)'}
+                      </span>
+                    </div>
+                    <div className="base-card-prop-config-right">
+                      <span className="base-card-zone-badge">
+                        {t('board.anchoredBottomZone', 'Unten')}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
