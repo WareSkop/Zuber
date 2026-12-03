@@ -51,13 +51,14 @@ class ProviderError extends Error {
 }
 
 /**
- * Strips accidental markdown code fences (```json ... ```) and parses {"excerpt": "..."}.
+ * Strips optional <think>...</think> blocks and accidental markdown code fences (```json ... ```),
+ * then parses {"excerpt": "..."}.
  */
 export function parseExcerptJsonResponse(rawContent: string): string {
   if (typeof rawContent !== 'string' || !rawContent.trim()) {
     throw new ProviderError('Empty model response');
   }
-  let cleaned = rawContent.trim();
+  let cleaned = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   // Strip optional fenced code block wrapper
   const fenceMatch = cleaned.match(/^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```$/i);
   if (fenceMatch) {
@@ -210,15 +211,22 @@ export class AiService {
       headers['Authorization'] = `Bearer ${provider.apiKey!.trim()}`;
     }
 
-    const requestBodyObj = {
+    const requestBodyObj: Record<string, unknown> = {
       model: provider.model,
       temperature: 0.2,
+      max_tokens: 512,
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userContent },
       ],
     };
+    // Disable chain-of-thought reasoning on Ollama thinking models (e.g. qwen3/3.5, deepseek-r1)
+    // so short excerpt generation returns in seconds instead of hanging in long <think> loops.
+    if (provider.preset === 'ollama') {
+      requestBodyObj.think = false;
+      requestBodyObj.reasoning_effort = 'none';
+    }
     const requestBodyJson = JSON.stringify(requestBodyObj);
     const effectiveTimeoutMs = this.resolveTimeoutMs(provider);
     const startedAt = this.now();

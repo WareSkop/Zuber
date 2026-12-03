@@ -101,7 +101,7 @@ describe('AI Service (Primary/Fallback Router, Privacy Guard, Secret Masking & I
   });
 
   describe('parseExcerptJsonResponse', () => {
-    it('parses clean JSON and markdown-fenced JSON responses', () => {
+    it('parses clean JSON, <think>-prefixed JSON, and markdown-fenced JSON responses', () => {
       expect(parseExcerptJsonResponse('{"excerpt": "Concise summary."}')).toBe('Concise summary.');
       expect(
         parseExcerptJsonResponse('```json\n{"excerpt": "Fenced summary."}\n```')
@@ -109,6 +109,9 @@ describe('AI Service (Primary/Fallback Router, Privacy Guard, Secret Masking & I
       expect(parseExcerptJsonResponse('```\n{"excerpt": "Plain fenced."}\n```')).toBe(
         'Plain fenced.'
       );
+      expect(
+        parseExcerptJsonResponse('<think>reasoning...</think>\n{"excerpt": "After think."}')
+      ).toBe('After think.');
     });
 
     it('rejects empty, malformed, or missing-excerpt JSON', () => {
@@ -152,6 +155,9 @@ describe('AI Service (Primary/Fallback Router, Privacy Guard, Secret Masking & I
       expect(calls).toHaveLength(1);
       expect(calls[0].url).toBe('http://127.0.0.1:11434/v1/chat/completions');
       expect(calls[0].body.response_format).toEqual({ type: 'json_object' });
+      expect(calls[0].body.max_tokens).toBe(512);
+      expect(calls[0].body.think).toBe(false);
+      expect(calls[0].body.reasoning_effort).toBe('none');
       expect(calls[0].body.messages[0]).toEqual({ role: 'system', content: EXCERPT_SYSTEM_PROMPT });
     });
 
