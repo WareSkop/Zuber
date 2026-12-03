@@ -104,6 +104,8 @@ export interface BaseViewConfig {
   limit?: number;
   columnLimit?: number; // Default max visible cards per column (default: 10)
   cardWidth?: BoardCardWidth;
+  newNoteFolder?: string;
+  newNoteTemplate?: string;
   filters?: {
     and?: (string | Record<string, any>)[];
     or?: (string | Record<string, any>)[];
@@ -148,6 +150,14 @@ export function parseBaseYaml(rawYaml: string): BaseConfig {
           name: v.name || (v.type === 'board' ? 'Board' : v.type === 'cards' ? 'Cards' : `Table ${idx + 1}`),
           columnLimit: typeof v.columnLimit === 'number' ? v.columnLimit : undefined,
           cardWidth: normalizeBoardCardWidth(v.cardWidth),
+          newNoteFolder:
+            typeof v.newNoteFolder === 'string' && v.newNoteFolder.trim()
+              ? v.newNoteFolder.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+              : undefined,
+          newNoteTemplate:
+            typeof v.newNoteTemplate === 'string' && v.newNoteTemplate.trim()
+              ? v.newNoteTemplate.trim().replace(/\\/g, '/').replace(/^\/+/, '')
+              : undefined,
           sort: Array.isArray(v.sort)
             ? v.sort.map((s: any) => ({
                 property: s.property,
@@ -557,6 +567,14 @@ export function stringifyBaseYaml(config: BaseConfig): string {
       vObj.cardWidth = normalizedCardWidth;
     }
 
+    if (typeof v.newNoteFolder === 'string' && v.newNoteFolder.trim()) {
+      vObj.newNoteFolder = v.newNoteFolder.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    }
+
+    if (typeof v.newNoteTemplate === 'string' && v.newNoteTemplate.trim()) {
+      vObj.newNoteTemplate = v.newNoteTemplate.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    }
+
     if (v.columnSize && typeof v.columnSize === 'object' && Object.keys(v.columnSize).length > 0) {
       vObj.columnSize = v.columnSize;
     }
@@ -638,7 +656,7 @@ export function stringifyBaseYaml(config: BaseConfig): string {
     // Preserve any custom view fields
     for (const [k, val] of Object.entries(v)) {
       if (
-        !['type', 'name', 'limit', 'columnLimit', 'cardWidth', 'order', 'columnSize', 'sort', 'boardSort', 'groupBy', 'swimlanes', 'filters'].includes(k) &&
+        !['type', 'name', 'limit', 'columnLimit', 'cardWidth', 'newNoteFolder', 'newNoteTemplate', 'order', 'columnSize', 'sort', 'boardSort', 'groupBy', 'swimlanes', 'filters'].includes(k) &&
         val !== undefined
       ) {
         vObj[k] = val;

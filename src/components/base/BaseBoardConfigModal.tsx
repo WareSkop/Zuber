@@ -3,6 +3,7 @@ import { Kanban, X, ArrowUp, ArrowDown, Plus, Trash2, CheckSquare, Square, GripV
 import {
   extractPropertyValues,
   extractVaultProperties,
+  extractVaultFolders,
   normalizeBoardCardWidth,
   type BaseViewConfig,
   type BaseGroupBy,
@@ -11,6 +12,12 @@ import {
 } from '../../base/baseConfig';
 import { useTranslation } from '../../i18n';
 import { BottomSheet, useIsMobile } from '../BottomSheet';
+import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
+
+export interface BoardNewNoteOptions {
+  newNoteFolder?: string;
+  newNoteTemplate?: string;
+}
 
 export interface BaseBoardConfigModalProps {
   isOpen: boolean;
@@ -18,6 +25,8 @@ export interface BaseBoardConfigModalProps {
   view: BaseViewConfig;
   availableProperties: { key: string; label: string }[];
   allNotes?: any[];
+  vaultFolders?: string[];
+  vaultNotes?: { path: string; name: string }[];
   displayNames?: Record<string, string>;
   initialFocusSection?: 'columns' | 'cardContent';
   onSave: (
@@ -25,7 +34,8 @@ export interface BaseBoardConfigModalProps {
     newColumnLimit: number,
     newSwimlanes?: BaseBoardSwimlaneConfig,
     newOrder?: string[],
-    newCardWidth?: BoardCardWidth
+    newCardWidth?: BoardCardWidth,
+    newNoteOptions?: BoardNewNoteOptions
   ) => void;
 }
 
@@ -175,6 +185,8 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
   view,
   availableProperties,
   allNotes = [],
+  vaultFolders,
+  vaultNotes,
   displayNames = {},
   initialFocusSection,
   onSave,
@@ -188,7 +200,40 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
   const [columnLimit, setColumnLimit] = useState<number>(10);
   const [cardWidth, setCardWidth] = useState<BoardCardWidth>('standard');
   const [cardWidthDirty, setCardWidthDirty] = useState<boolean>(false);
+  const [newNoteFolder, setNewNoteFolder] = useState<string>('');
+  const [newNoteTemplate, setNewNoteTemplate] = useState<string>('');
+  const [newNoteConfigDirty, setNewNoteConfigDirty] = useState<boolean>(false);
   const [newColName, setNewColName] = useState<string>('');
+
+  const folderOptions: SearchableSelectOption[] = useMemo(() => {
+    const folders =
+      Array.isArray(vaultFolders) && vaultFolders.length > 0
+        ? vaultFolders
+        : extractVaultFolders(
+            (allNotes || []).map((n) => ({ path: n?.path || n?.file?.path || '' }))
+          );
+    return folders.map((f) => ({ value: f, label: f }));
+  }, [vaultFolders, allNotes]);
+
+  const templateNoteOptions: SearchableSelectOption[] = useMemo(() => {
+    const notesList =
+      Array.isArray(vaultNotes) && vaultNotes.length > 0
+        ? vaultNotes
+        : (allNotes || [])
+            .map((n) => {
+              const p = n?.path || n?.file?.path || '';
+              if (!p || !p.toLowerCase().endsWith('.md')) return null;
+              const rawName = n?.name || n?.file?.name || p.split('/').pop() || p;
+              return { path: p, name: String(rawName).replace(/\.md$/i, '') };
+            })
+            .filter((x): x is { path: string; name: string } => x !== null);
+    return notesList.map((n) => ({
+      value: n.path,
+      label: n.name,
+      sublabel: n.path,
+      searchText: n.path,
+    }));
+  }, [vaultNotes, allNotes]);
 
   const [swimlaneProperty, setSwimlaneProperty] = useState<string>('');
   const [swimlanes, setSwimlanes] = useState<SwimlaneItem[]>([]);
@@ -260,6 +305,9 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
       setColumnLimit(view.columnLimit || 10);
       setCardWidth(normalizeBoardCardWidth(view.cardWidth) || 'standard');
       setCardWidthDirty(false);
+      setNewNoteFolder(view.newNoteFolder || '');
+      setNewNoteTemplate(view.newNoteTemplate || '');
+      setNewNoteConfigDirty(false);
       setNewColName('');
 
       const initialSwimlaneProp = view.swimlanes?.property || '';
@@ -508,12 +556,32 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
     ];
     const shouldPassOrder = orderDirty || view.order !== undefined;
     const shouldPassWidth = cardWidthDirty || view.cardWidth !== undefined;
+    const shouldPassNewNoteOpts =
+      newNoteConfigDirty ||
+      view.newNoteFolder !== undefined ||
+      view.newNoteTemplate !== undefined;
     const groupByPayload: BaseGroupBy = {
       property: property.trim() || 'status',
       columns: finalCols,
     };
 
-    if (shouldPassWidth) {
+    const cleanFolder = newNoteFolder.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const cleanTemplate = newNoteTemplate.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    const newNoteOptions: BoardNewNoteOptions = {
+      newNoteFolder: cleanFolder || undefined,
+      newNoteTemplate: cleanTemplate || undefined,
+    };
+
+    if (shouldPassNewNoteOpts) {
+      onSave(
+        groupByPayload,
+        finalLimit,
+        finalSwimlanes,
+        shouldPassOrder ? finalOrder : view.order,
+        shouldPassWidth ? cardWidth : view.cardWidth,
+        newNoteOptions
+      );
+    } else if (shouldPassWidth) {
       onSave(
         groupByPayload,
         finalLimit,
@@ -656,6 +724,52 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              {/* 5. Target Folder for New Notes (+) */}
+              <div className="base-config-field-group base-board-new-note-folder-section">
+                <label className="base-config-label">
+                  {t('base.newNoteFolder', 'Zielordner für neue Notizen')}:
+                </label>
+                <SearchableSelect
+                  options={folderOptions}
+                  pinnedTopOption={{
+                    value: '',
+                    label: t('base.defaultNoteFolder', 'Standard (Ordnerfilter / Base-Ordner)'),
+                  }}
+                  value={newNoteFolder}
+                  onChange={(val) => {
+                    setNewNoteFolder(val);
+                    setNewNoteConfigDirty(true);
+                  }}
+                  placeholder={t('base.defaultNoteFolder', 'Standard (Ordnerfilter / Base-Ordner)')}
+                  allowCustomValue={true}
+                  inputClassName="base-input"
+                  ariaLabel={t('base.newNoteFolder', 'Zielordner für neue Notizen')}
+                />
+              </div>
+
+              {/* 6. Template for New Notes (+) */}
+              <div className="base-config-field-group base-board-new-note-template-section">
+                <label className="base-config-label">
+                  {t('base.newNoteTemplate', 'Template für neue Notizen')}:
+                </label>
+                <SearchableSelect
+                  options={templateNoteOptions}
+                  pinnedTopOption={{
+                    value: '',
+                    label: t('base.noTemplate', 'Kein Template / Standard'),
+                  }}
+                  value={newNoteTemplate}
+                  onChange={(val) => {
+                    setNewNoteTemplate(val);
+                    setNewNoteConfigDirty(true);
+                  }}
+                  placeholder={t('base.noTemplate', 'Kein Template / Standard')}
+                  allowCustomValue={true}
+                  inputClassName="base-input"
+                  ariaLabel={t('base.newNoteTemplate', 'Template für neue Notizen')}
+                />
               </div>
             </div>
 

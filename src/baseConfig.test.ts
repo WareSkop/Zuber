@@ -12,6 +12,7 @@ import {
   type BaseConfig,
   type BaseFilterRule,
 } from './base/baseConfig';
+import { instantiateBoardNoteTemplate } from './utils/noteTemplateUtils';
 
 describe('Base Config & YAML Synchronization (src/base/baseConfig.ts)', () => {
   const sampleYaml = `
@@ -570,5 +571,65 @@ views:
     cardWidth: invalid_size
 `);
     expect(invalidWidthParsed.views[0].cardWidth).toBeUndefined();
+  });
+
+  it('parses, serializes, and cleanly removes newNoteFolder and newNoteTemplate on board views', () => {
+    const yamlWithNewNoteOpts = `
+views:
+  - type: board
+    name: "Task Board"
+    newNoteFolder: "/Projekte/Aufgaben/"
+    newNoteTemplate: "/Templates/Aufgabe.md"
+    groupBy:
+      property: status
+      columns:
+        - Open
+        - Done
+`;
+    const parsed = parseBaseYaml(yamlWithNewNoteOpts);
+    expect(parsed.views[0].newNoteFolder).toBe('Projekte/Aufgaben');
+    expect(parsed.views[0].newNoteTemplate).toBe('Templates/Aufgabe.md');
+
+    const serialized = stringifyBaseYaml(parsed);
+    expect(serialized).toContain('newNoteFolder: Projekte/Aufgaben');
+    expect(serialized).toContain('newNoteTemplate: Templates/Aufgabe.md');
+
+    // Clearing/resetting both fields removes them cleanly from YAML
+    parsed.views[0].newNoteFolder = '   ';
+    parsed.views[0].newNoteTemplate = '';
+    const clearedYaml = stringifyBaseYaml(parsed);
+    expect(clearedYaml).not.toContain('newNoteFolder');
+    expect(clearedYaml).not.toContain('newNoteTemplate');
+
+    const reParsed = parseBaseYaml(clearedYaml);
+    expect(reParsed.views[0].newNoteFolder).toBeUndefined();
+    expect(reParsed.views[0].newNoteTemplate).toBeUndefined();
+
+    // Template instantiation replaces {{date}}, {{time}}, {{title}}, strips isTemplate, and merges board properties
+    const fixedDate = new Date(2026, 11, 3, 9, 5);
+    const result = instantiateBoardNoteTemplate(
+      {
+        body: '# {{title}}\nCreated on {{date}} at {{time}}',
+        properties: [
+          { key: 'isTemplate', type: 'checkbox', value: true },
+          { key: 'status', type: 'text', value: 'Draft' },
+          { key: 'summary', type: 'text', value: 'Task: {{title}} ({{date}})' },
+          { key: 'tags', type: 'list', value: ['task', '{{title}}'] },
+        ],
+      },
+      'Release Prep',
+      [
+        { key: 'status', type: 'text', value: 'Open' },
+        { key: 'prio', type: 'text', value: 'High' },
+      ],
+      fixedDate
+    );
+
+    expect(result.body).toBe('# Release Prep\nCreated on 2026-12-03 at 09:05');
+    expect(result.properties.some((p) => p.key.toLowerCase() === 'istemplate')).toBe(false);
+    expect(result.properties.find((p) => p.key === 'status')?.value).toBe('Open');
+    expect(result.properties.find((p) => p.key === 'prio')?.value).toBe('High');
+    expect(result.properties.find((p) => p.key === 'summary')?.value).toBe('Task: Release Prep (2026-12-03)');
+    expect(result.properties.find((p) => p.key === 'tags')?.value).toEqual(['task', 'Release Prep']);
   });
 });

@@ -1059,8 +1059,9 @@ Zuber integriert eine vollständige, Obsidian-ähnliche Versionshistorie für al
       - **Live-Vorschau & Persistenz:** Die Kartenreihenfolge wird sofort live im UI aktualisiert und im `.base`-YAML gespeichert (`view.boardSort` oder spaltenspezifisch in `groupBy.columns[].sort`).
       - **Zurücksetzen:** Die Schaltfläche „Sortierung zurücksetzen“ setzt die Sortierung wieder auf die Standard-Reihenfolge (Änderungsdatum absteigend) zurück.
   - **„+ Add Card“-Button im Spaltenkopf:**
-    - Klick auf `+` neben dem Zähler erstellt eine neue Notiz direkt im gefilterten Zielordner (z. B. `file.inFolder("Ordner")`) oder im Verzeichnis der `.base`-Datei bzw. Vault-Root.
-    - Vergibt automatisch kollisionsfreie Dateinamen (`Neue Notiz.md`, `Neue Notiz 1.md` etc.), setzt das Frontmatter passend zum Spaltenwert (`status: Warte`, bei „Kein Status“ weggelassen) via `api.saveNote()` und öffnet die Notiz sofort im Haupteditor.
+    - Klick auf `+` neben dem Zähler erstellt eine neue Notiz im pro Board konfigurierbaren Zielordner (`view.newNoteFolder`), sonst im gefilterten Zielordner (`file.inFolder("Ordner")`), sonst im Verzeichnis der `.base`-Datei bzw. Vault-Root.
+    - Ist ein Board-Template (`view.newNoteTemplate`) hinterlegt, werden Body und Frontmatter-Eigenschaften der Template-Notiz geladen, Platzhalter (`{{date}}`, `{{time}}`, `{{title}}`) ersetzt, `isTemplate: true` entfernt und die Spalten-/Swimlane-Eigenschaften automatisch ergänzt.
+    - Vergibt automatisch kollisionsfreie Dateinamen (`Neue Notiz.md`, `Neue Notiz 1.md` etc.), setzt das Frontmatter passend zum Spaltenwert (`status: Warte`, bei „Kein Status“ weggelassen) und öffnet die Notiz sofort im Haupteditor.
   - **Board konfigurieren (2-Spalten-Layout):**
     - Toolbar-Button `⚙ Board` öffnet das zweispaltige Konfigurationsmodal (`BaseBoardConfigModal.tsx`, `max-width: 840px; width: 95vw`, `.base-board-config-grid`) mit flüssiger Tastatureingabe ohne Fokusverlust:
       - **Linke Spalte (Vertikale Spalten):** Auswahl der Gruppierungs-Property (`Group by`), sortierbare Spaltenliste (`ColumnConfigRow`), `+ Spalte hinzufügen` und Kartenlimit pro Spalte (`columnLimit`).

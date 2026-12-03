@@ -131,6 +131,7 @@ import {
 } from './crypto/unlockedFoldersStore';
 import type { SettingsTab } from './components/SettingsModal';
 import { wrapMatchIndex } from './utils/mobileSearchUtils';
+import { instantiateBoardNoteTemplate } from './utils/noteTemplateUtils';
 import {
   buildPrintPageStyleCss,
   getPdfExportSettings,
@@ -168,6 +169,7 @@ interface DialogState {
   targetPath?: string;
   initialValue: string;
   initialProperties?: FrontmatterProperty[];
+  templatePath?: string;
 }
 
 export const App: React.FC = () => {
@@ -687,11 +689,17 @@ export const App: React.FC = () => {
   }, []);
 
   const openCreateNoteDialog = useCallback(
-    (parentFolder?: string, initialProperties?: FrontmatterProperty[]) => {
+    (parentFolder?: string, initialProperties?: FrontmatterProperty[], templatePath?: string) => {
       if (!guardUnlockedTargetFolder(parentFolder)) return;
       const baseName = language === 'de' ? 'Neue Notiz' : 'New Note';
       const defaultName = getUniqueDefaultName(baseName, 'file', parentFolder);
-      setDialog({ type: 'create-note', parentFolder, initialValue: defaultName, initialProperties });
+      setDialog({
+        type: 'create-note',
+        parentFolder,
+        initialValue: defaultName,
+        initialProperties,
+        templatePath,
+      });
       setDialogInput(defaultName);
     },
     [language, getUniqueDefaultName, guardUnlockedTargetFolder]
@@ -2777,7 +2785,8 @@ export const App: React.FC = () => {
           ? `${currentDialog.parentFolder}/${cleanTitle}.md`
           : `${cleanTitle}.md`;
         const initialProperties = currentDialog.initialProperties || [];
-        const baseProps: FrontmatterProperty[] = [
+        let finalBody = `# ${cleanTitle}\n\n`;
+        let mergedProps: FrontmatterProperty[] = [
           { key: 'tags', type: 'list', value: [] },
           {
             key: 'erstellt',
@@ -2785,21 +2794,50 @@ export const App: React.FC = () => {
             value: new Date().toISOString().slice(0, 10),
           },
         ];
-        const mergedProps = [...baseProps];
-        for (const p of initialProperties) {
-          const idx = mergedProps.findIndex(
-            (ep) => ep.key.toLowerCase() === p.key.toLowerCase()
-          );
-          if (idx >= 0) {
-            mergedProps[idx] = p;
-          } else {
-            mergedProps.push(p);
+
+        if (currentDialog.templatePath) {
+          try {
+            let templateNote: NoteData | null = null;
+            try {
+              templateNote = await syncEngine.getNote(currentDialog.templatePath);
+            } catch {
+              templateNote = await api.getNote(currentDialog.templatePath);
+            }
+            if (templateNote) {
+              const instantiated = instantiateBoardNoteTemplate(
+                templateNote,
+                cleanTitle,
+                initialProperties
+              );
+              finalBody = instantiated.body;
+              mergedProps = instantiated.properties;
+            }
+          } catch (tplErr) {
+            console.warn('Failed to load template note for board card, using default:', tplErr);
+            for (const p of initialProperties) {
+              const idx = mergedProps.findIndex(
+                (ep) => ep.key.toLowerCase() === p.key.toLowerCase()
+              );
+              if (idx >= 0) mergedProps[idx] = p;
+              else mergedProps.push(p);
+            }
+          }
+        } else {
+          for (const p of initialProperties) {
+            const idx = mergedProps.findIndex(
+              (ep) => ep.key.toLowerCase() === p.key.toLowerCase()
+            );
+            if (idx >= 0) {
+              mergedProps[idx] = p;
+            } else {
+              mergedProps.push(p);
+            }
           }
         }
         const created = await syncEngine.saveNote({
           path: relPath,
           properties: mergedProps,
-          body: `# ${cleanTitle}\n\n`,
+          body: finalBody,
         });
         await loadVaultIndex();
         setActiveNote(created);

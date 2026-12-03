@@ -38,12 +38,13 @@ import {
 import { BaseToolbar } from './base/BaseToolbar';
 import { BaseFilterPopover } from './base/BaseFilterPopover';
 import { BaseColumnsModal } from './base/BaseColumnsModal';
-import { BaseBoardConfigModal } from './base/BaseBoardConfigModal';
+import { BaseBoardConfigModal, type BoardNewNoteOptions } from './base/BaseBoardConfigModal';
 import { BaseTableView } from './base/BaseTableView';
 import { BaseCardsView } from './base/BaseCardsView';
 import { BaseBoardView } from './base/BaseBoardView';
 import { useTranslation } from '../i18n';
 import { api } from '../api';
+import { instantiateBoardNoteTemplate } from '../utils/noteTemplateUtils';
 import type { FrontmatterProperty } from '../../shared/types';
 
 export interface BaseEditorProps {
@@ -53,7 +54,11 @@ export interface BaseEditorProps {
   onSelectNote: (path: string) => void;
   allFiles: any[];
   onCellChange?: (notePath: string, key: string, value: any) => Promise<void>;
-  onOpenCreateNoteDialog?: (parentFolder?: string, initialProperties?: FrontmatterProperty[]) => void;
+  onOpenCreateNoteDialog?: (
+    parentFolder?: string,
+    initialProperties?: FrontmatterProperty[],
+    templatePath?: string
+  ) => void;
 }
 
 export const BaseEditor: React.FC<BaseEditorProps> = ({
@@ -78,6 +83,7 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
     parentFolder: string;
     properties: FrontmatterProperty[];
     defaultName: string;
+    templatePath?: string;
   } | null>(null);
   const [createNoteInput, setCreateNoteInput] = useState('');
 
@@ -395,12 +401,17 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
     );
 
     let targetFolder = '';
-    if (folderRule && typeof folderRule.value === 'string') {
+    const configuredFolder = activeView.newNoteFolder?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (configuredFolder) {
+      targetFolder = configuredFolder;
+    } else if (folderRule && typeof folderRule.value === 'string') {
       targetFolder = folderRule.value.trim().replace(/^\/+|\/+$/g, '');
     } else {
       const lastSlash = filePath.lastIndexOf('/');
       targetFolder = lastSlash >= 0 ? filePath.substring(0, lastSlash) : '';
     }
+
+    const templatePath = activeView.newNoteTemplate?.trim().replace(/\\/g, '/').replace(/^\/+/, '') || undefined;
 
     const existingPaths = new Set(
       (allFiles || []).map((f) => (f.path || '').toLowerCase())
@@ -433,7 +444,11 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
     }
 
     if (onOpenCreateNoteDialog) {
-      onOpenCreateNoteDialog(targetFolder, properties);
+      if (templatePath) {
+        onOpenCreateNoteDialog(targetFolder, properties, templatePath);
+      } else {
+        onOpenCreateNoteDialog(targetFolder, properties);
+      }
       return;
     }
 
@@ -441,6 +456,7 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
       parentFolder: targetFolder,
       properties,
       defaultName: noteTitle,
+      templatePath,
     });
     setCreateNoteInput(noteTitle);
   };
@@ -458,10 +474,30 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
       : `${cleanTitle}.md`;
 
     try {
+      let body = `# ${cleanTitle}\n\n`;
+      let finalProps = createNoteModal.properties;
+
+      if (createNoteModal.templatePath) {
+        try {
+          const templateNote = await api.getNote(createNoteModal.templatePath);
+          if (templateNote && typeof templateNote === 'object') {
+            const instantiated = instantiateBoardNoteTemplate(
+              templateNote,
+              cleanTitle,
+              createNoteModal.properties
+            );
+            body = instantiated.body;
+            finalProps = instantiated.properties;
+          }
+        } catch (tplErr) {
+          console.warn('Failed to load board newNoteTemplate, falling back to default note:', tplErr);
+        }
+      }
+
       await api.saveNote({
         path: relPath,
-        body: `# ${cleanTitle}\n\n`,
-        properties: createNoteModal.properties,
+        body,
+        properties: finalProps,
         forceOverwrite: true,
       });
       setCreateNoteModal(null);
@@ -503,7 +539,8 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
     newColumnLimit: number,
     newSwimlanes?: BaseBoardSwimlaneConfig,
     newOrder?: string[],
-    newCardWidth?: BoardCardWidth
+    newCardWidth?: BoardCardWidth,
+    newNoteOptions?: BoardNewNoteOptions
   ) => {
     const newViews = config.views.map((v, i) => {
       if (i !== safeViewIndex) return v;
@@ -522,6 +559,18 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
       }
       if (newCardWidth) {
         updated.cardWidth = newCardWidth;
+      }
+      if (newNoteOptions) {
+        if (newNoteOptions.newNoteFolder && newNoteOptions.newNoteFolder.trim()) {
+          updated.newNoteFolder = newNoteOptions.newNoteFolder.trim();
+        } else {
+          delete updated.newNoteFolder;
+        }
+        if (newNoteOptions.newNoteTemplate && newNoteOptions.newNoteTemplate.trim()) {
+          updated.newNoteTemplate = newNoteOptions.newNoteTemplate.trim();
+        } else {
+          delete updated.newNoteTemplate;
+        }
       }
       return updated;
     });
@@ -827,6 +876,8 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
         view={activeView}
         availableProperties={vaultProperties}
         allNotes={queryResult?.records && queryResult.records.length > 0 ? queryResult.records : allFiles}
+        vaultFolders={vaultFolders}
+        vaultNotes={vaultNotes}
         displayNames={queryResult?.columnDisplayNames || {}}
         initialFocusSection={boardConfigFocusSection}
         onSave={handleSaveBoardConfig}

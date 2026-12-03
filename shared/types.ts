@@ -298,6 +298,8 @@ export interface BaseViewConfig {
   limit?: number;
   columnLimit?: number;
   cardWidth?: BoardCardWidth;
+  newNoteFolder?: string;
+  newNoteTemplate?: string;
   order?: string[];
   columnSize?: Record<string, number>;
   filters?: BaseFilterCondition;
