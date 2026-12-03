@@ -21,6 +21,7 @@ export type CanvasShape =
 
 export type CanvasSide = 'top' | 'right' | 'bottom' | 'left';
 export type CanvasEdgeStyle = 'bezier' | 'straight' | 'step';
+export type CanvasStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'dash-dot';
 export type CanvasFileDisplayMode = 'card' | 'preview';
 
 export const CANVAS_COMPANION_SUFFIX = '.assets';
@@ -45,6 +46,7 @@ export interface JsonCanvasNode {
   label?: string;          // For type === 'group'
   // Knowmesh extensions (Graceful Degradation: preserved & ignored by Obsidian Desktop):
   shape?: CanvasShape;     // Default: 'rectangle'
+  strokeStyle?: CanvasStrokeStyle; // Default: 'solid'
   icon?: string;           // Optional Lucide icon name or badge
   zIndex?: number;
   link?: string;           // Optional clickable note path or external URL on file/image nodes
@@ -65,6 +67,7 @@ export interface JsonCanvasEdge {
   label?: string;
   // Knowmesh extension:
   edgeStyle?: CanvasEdgeStyle; // 'bezier' (Default) | 'straight' | 'step'
+  strokeStyle?: CanvasStrokeStyle; // Default: 'solid'
 }
 
 export interface CanvasBounds {

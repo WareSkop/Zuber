@@ -15,6 +15,10 @@ import type {
   CanvasFileDisplayMode,
 } from '../../../shared/canvasTypes';
 import { COMPACT_FILE_NODE_SIZE, resolveCanvasColor } from '../../../shared/canvasTypes';
+import {
+  parseOptionalCanvasStrokeStyle,
+  getEdgeStrokeStyleProps,
+} from './canvasStrokeUtils';
 
 export const DEFAULT_PRESENTATION_CONFIG: CanvasPresentationConfig = {
   zoomDuration: 850,
@@ -171,6 +175,8 @@ export function jsonCanvasToReactFlow(doc: JsonCanvasDocument): {
         ? Math.round(n.previewHeight)
         : undefined;
 
+    const nodeStrokeStyle = parseOptionalCanvasStrokeStyle(n.strokeStyle);
+
     return {
       id: n.id,
       type: rfType,
@@ -192,6 +198,7 @@ export function jsonCanvasToReactFlow(doc: JsonCanvasDocument): {
         label: n.label || '',
         color: n.color,
         shape: (n.shape as CanvasShape) || 'rectangle',
+        ...(nodeStrokeStyle ? { strokeStyle: nodeStrokeStyle } : {}),
         icon: n.icon,
         ...(displayMode ? { displayMode } : {}),
         ...(previewWidth !== undefined ? { previewWidth } : {}),
@@ -211,6 +218,8 @@ export function jsonCanvasToReactFlow(doc: JsonCanvasDocument): {
 
     const toEnd = e.toEnd ?? 'arrow';
     const fromEnd = e.fromEnd ?? 'none';
+    const edgeStrokeStyle = parseOptionalCanvasStrokeStyle(e.strokeStyle);
+    const edgeStrokeStyleProps = getEdgeStrokeStyleProps(edgeStrokeStyle);
 
     const rfEdge: Edge = {
       id: e.id,
@@ -223,10 +232,12 @@ export function jsonCanvasToReactFlow(doc: JsonCanvasDocument): {
       style: {
         stroke: strokeColor,
         strokeWidth: 2,
+        ...edgeStrokeStyleProps,
       },
       data: {
         color: e.color,
         edgeStyle: e.edgeStyle || 'bezier',
+        ...(edgeStrokeStyle ? { strokeStyle: edgeStrokeStyle } : {}),
         fromEnd: fromEnd,
         toEnd: toEnd,
       },
@@ -386,6 +397,8 @@ export function reactFlowToJsonCanvas(
 
     if (data.color) jsonNode.color = data.color;
     if (data.shape && data.shape !== 'rectangle') jsonNode.shape = data.shape;
+    const nodeStrokeStyle = parseOptionalCanvasStrokeStyle(data.strokeStyle);
+    if (nodeStrokeStyle) jsonNode.strokeStyle = nodeStrokeStyle;
     if (data.icon) jsonNode.icon = data.icon;
     if (typeof data.linkUrl === 'string' && data.linkUrl.trim()) jsonNode.link = data.linkUrl.trim();
     if (typeof node.style?.zIndex === 'number') jsonNode.zIndex = node.style.zIndex;
@@ -444,6 +457,11 @@ export function reactFlowToJsonCanvas(
     // Edge style (Knowmesh extension)
     if (data.edgeStyle && data.edgeStyle !== 'bezier') {
       jsonEdge.edgeStyle = data.edgeStyle as CanvasEdgeStyle;
+    }
+
+    const edgeStrokeStyle = parseOptionalCanvasStrokeStyle(data.strokeStyle);
+    if (edgeStrokeStyle) {
+      jsonEdge.strokeStyle = edgeStrokeStyle;
     }
 
     return jsonEdge;

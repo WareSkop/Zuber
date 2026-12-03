@@ -871,6 +871,15 @@ Zuber integriert eine vollständige, Obsidian-ähnliche Versionshistorie für al
   - **Text-Initialisierung & Fokus:** Das getippte Zeichen wird an den bestehenden Knotentext angehängt (bzw. beginnt den Text, falls leer), das `<textarea>` wird unmittelbar fokussiert und der Cursor ans Textende positioniert (`setSelectionRange(len, len)`).
   - **Eingabe-Schutz & Shortcuts:** Modifizierer-Tastenkombinationen (`Ctrl+Z`, `Ctrl+Y`), Panning via Leertaste (`Space`), das Löschen via `Delete`/`Backspace` sowie Eingaben in geöffneten Dialogen oder bestehenden Textfeldern sind durch strikte Guards vor Fehltriggerung geschützt.
 
+### 24.12 Konfigurierbare Linienarten / Strichmuster (`solid`, `dotted`, `dashed`, `dash-dot`)
+- **Datenmodell & JSON-Canvas-Kompatibilität (`shared/canvasTypes.ts`, `canvasStrokeUtils.ts`, `canvasMapper.ts`):**
+  - Optionales Feld `strokeStyle?: 'solid' | 'dotted' | 'dashed' | 'dash-dot'` sowohl auf `JsonCanvasNode` als auch auf `JsonCanvasEdge` (abwärtskompatible Graceful Degradation für Obsidian).
+- **Rendering an Objekten & Verbindungslinien:**
+  - `CanvasShapeNode` (alle 11 SVG-Formen inkl. `strokeLinecap="round"` bei `dotted` und `dash-dot`), `CanvasFileNode` (inkl. geformter Bilder und kompakter Karten), `CanvasLinkNode` und `CanvasGroupNode` rendern alle 4 Linienarten (mit SVG-`dash-dot`-Rahmenoverlay für HTML-Karten/Gruppen).
+  - React-Flow-Kanten (`CanvasEditor`, `CanvasEmbedWidget` sowie PDF-/Print-Snapshots) erhalten `strokeDasharray` und `strokeLinecap` unabhängig von `edgeStyle` (`bezier`, `straight`, `step`) und Selektionsstatus.
+- **Inspektor-UI (`CanvasInspector.tsx`):**
+  - Visueller Linienart-Picker mit SVG-Strichvorschau im Knoten- und Kanten-Inspektor; wendet Änderungen bei Mehrfachauswahl auf alle selektierten Elemente inklusive Undo/Redo-History und Auto-Save an.
+
 ---
 
 ## 25. Web Share Target API: Direkter Notizen- & Datei-Empfang in `Inbox/`

@@ -28,7 +28,9 @@ import {
   getShapeCssClipPath,
   renderShapeClipGeometry,
   renderShapeBorderSvg,
+  renderDashDotBorderOverlay,
 } from './canvasShapeGeometry';
+import { normalizeCanvasStrokeStyle, getCssBorderStyle } from '../canvasStrokeUtils';
 import { useTranslation } from '../../../i18n';
 
 const LazyCanvasEmbedWidget = React.lazy(() =>
@@ -410,6 +412,7 @@ export const CanvasFileNode: React.FC<NodeProps> = ({ id, data, selected }) => {
     }
   };
 
+  const strokeStyle = normalizeCanvasStrokeStyle(data.strokeStyle);
   const strokeColor = customColor || (selected ? 'var(--accent-color, #7852ee)' : 'var(--border-color, #444)');
   const strokeWidth = selected ? '2.5' : '2';
   const resolvedImageSrc = decryptedImageUrl || api.getAttachmentUrl(filePath);
@@ -421,16 +424,20 @@ export const CanvasFileNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const clipPathValue = cssClip || `url(#${clipId})`;
   const isExternalLink = /^https?:\/\//i.test(linkUrl);
   const linkBadgeLabel = linkUrl ? getLinkBadgeLabel(linkUrl) : '';
+  const isDashDotHtmlBorder = !isCustomImageShape && strokeStyle === 'dash-dot';
 
   return (
     <div
-      className={`canvas-custom-node canvas-file-node ${isImage ? 'is-image-node' : ''} ${
+      className={`canvas-custom-node canvas-file-node stroke-${strokeStyle} ${isImage ? 'is-image-node' : ''} ${
         isCardMode ? 'is-compact-card' : ''
       } ${isCustomImageShape ? `is-shaped-image shape-${shape}` : ''} ${selected ? 'selected' : ''}`}
+      data-stroke-style={strokeStyle}
       style={{
         width: '100%',
         height: '100%',
-        borderColor: isCustomImageShape ? 'transparent' : strokeColor,
+        borderColor: isCustomImageShape || isDashDotHtmlBorder ? 'transparent' : strokeColor,
+        borderStyle: isCustomImageShape ? undefined : getCssBorderStyle(strokeStyle),
+        borderWidth: !isCustomImageShape && strokeStyle !== 'solid' ? '2px' : undefined,
         backgroundColor: isCustomImageShape
           ? 'transparent'
           : isCardMode && customColor
@@ -438,6 +445,7 @@ export const CanvasFileNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             : undefined,
       }}
     >
+      {isDashDotHtmlBorder && renderDashDotBorderOverlay(strokeColor, 8, selected ? 2.5 : 2)}
       <NodeResizer
         isVisible={selected && !readOnly}
         minWidth={isCardMode ? 160 : isImage ? 80 : 140}
@@ -568,7 +576,7 @@ export const CanvasFileNode: React.FC<NodeProps> = ({ id, data, selected }) => {
             preserveAspectRatio="none"
             aria-hidden="true"
           >
-            {renderShapeBorderSvg(shape, strokeColor, strokeWidth)}
+            {renderShapeBorderSvg(shape, strokeColor, strokeWidth, strokeStyle)}
           </svg>
 
           {linkUrl && (

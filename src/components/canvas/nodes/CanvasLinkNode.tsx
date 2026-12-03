@@ -4,14 +4,18 @@ import { Globe, ExternalLink } from 'lucide-react';
 import { resolveCanvasColor } from '../../../../shared/canvasTypes';
 import { useCanvasContext } from '../CanvasContext';
 import { CanvasNodeHiddenBadge } from './CanvasNodeHiddenBadge';
+import { renderDashDotBorderOverlay } from './canvasShapeGeometry';
+import { normalizeCanvasStrokeStyle, getCssBorderStyle } from '../canvasStrokeUtils';
 import { useTranslation } from '../../../i18n';
 
 export const CanvasLinkNode: React.FC<NodeProps> = ({ id, data, selected, width, height }) => {
   const { t } = useTranslation();
   const { readOnly, onOpenExternalUrl } = useCanvasContext();
   const url = (data.url as string) || '';
+  const strokeStyle = normalizeCanvasStrokeStyle(data.strokeStyle);
   const customColor = resolveCanvasColor(data.color as string);
   const strokeColor = customColor || (selected ? 'var(--accent-color, #7852ee)' : 'var(--border-color, #444)');
+  const isDashDot = strokeStyle === 'dash-dot';
 
   let hostname = url;
   try {
@@ -20,13 +24,17 @@ export const CanvasLinkNode: React.FC<NodeProps> = ({ id, data, selected, width,
 
   return (
     <div
-      className={`canvas-custom-node canvas-link-node ${selected ? 'selected' : ''}`}
+      className={`canvas-custom-node canvas-link-node stroke-${strokeStyle} ${selected ? 'selected' : ''}`}
+      data-stroke-style={strokeStyle}
       style={{
         width: '100%',
         height: '100%',
-        borderColor: strokeColor,
+        borderColor: isDashDot ? 'transparent' : strokeColor,
+        borderStyle: getCssBorderStyle(strokeStyle),
+        borderWidth: strokeStyle !== 'solid' ? '2px' : undefined,
       }}
     >
+      {isDashDot && renderDashDotBorderOverlay(strokeColor, 8, 2)}
       <NodeResizer
         isVisible={selected && !readOnly}
         minWidth={140}

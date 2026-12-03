@@ -5,8 +5,14 @@ import {
   reactFlowToJsonCanvas,
   getChildNodesInGroup,
 } from './canvasMapper';
+import {
+  getSvgStrokeDasharray,
+  getSvgStrokeLinecap,
+  getCssBorderStyle,
+  normalizeCanvasStrokeStyle,
+} from './canvasStrokeUtils';
 import { MarkerType, type Node, type Edge } from '@xyflow/react';
-import type { JsonCanvasDocument, CanvasShape } from '../../../shared/canvasTypes';
+import type { JsonCanvasDocument, CanvasShape, CanvasStrokeStyle } from '../../../shared/canvasTypes';
 import { COMPACT_FILE_NODE_SIZE } from '../../../shared/canvasTypes';
 
 describe('Knowmesh Canvas - canvasMapper & State Roundtrip', () => {
@@ -478,5 +484,58 @@ describe('Knowmesh Canvas - canvasMapper & State Roundtrip', () => {
 
     const rtLegacy = roundtripped.nodes.find((n) => n.id === 'legacy-file');
     expect(rtLegacy?.displayMode).toBeUndefined();
+  });
+
+  it('8. round-trips strokeStyle (solid, dotted, dashed, dash-dot) for all node types and edges and applies edge dash styles', () => {
+    const styles: CanvasStrokeStyle[] = ['solid', 'dotted', 'dashed', 'dash-dot'];
+
+    const doc: JsonCanvasDocument = {
+      nodes: [
+        { id: 'n-solid', type: 'text', text: 'Solid', x: 0, y: 0, width: 200, height: 100, strokeStyle: 'solid' },
+        { id: 'n-dotted', type: 'file', file: 'Notes/A.md', x: 250, y: 0, width: 220, height: 58, strokeStyle: 'dotted' },
+        { id: 'n-dashed', type: 'link', url: 'https://example.com', x: 500, y: 0, width: 240, height: 80, strokeStyle: 'dashed' },
+        { id: 'n-dashdot', type: 'group', label: 'Group', x: 0, y: 200, width: 400, height: 300, strokeStyle: 'dash-dot' },
+      ],
+      edges: [
+        { id: 'e-solid', fromNode: 'n-solid', toNode: 'n-dotted', strokeStyle: 'solid' },
+        { id: 'e-dotted', fromNode: 'n-dotted', toNode: 'n-dashed', strokeStyle: 'dotted', edgeStyle: 'straight' },
+        { id: 'e-dashed', fromNode: 'n-dashed', toNode: 'n-dashdot', strokeStyle: 'dashed', edgeStyle: 'step' },
+        { id: 'e-dashdot', fromNode: 'n-dashdot', toNode: 'n-solid', strokeStyle: 'dash-dot', edgeStyle: 'bezier' },
+      ],
+    };
+
+    const rf = jsonCanvasToReactFlow(doc);
+
+    // Nodes carry strokeStyle in data
+    expect(rf.nodes.map((n) => n.data.strokeStyle)).toEqual(styles);
+
+    // Edges carry strokeStyle in data and dasharray/linecap in style
+    expect(rf.edges.map((e) => e.data?.strokeStyle)).toEqual(styles);
+    expect(rf.edges[0].style?.strokeDasharray).toBeUndefined();
+    expect(rf.edges[1].style?.strokeDasharray).toBe('2 6');
+    expect(rf.edges[1].style?.strokeLinecap).toBe('round');
+    expect(rf.edges[2].style?.strokeDasharray).toBe('8 5');
+    expect(rf.edges[3].style?.strokeDasharray).toBe('10 4 2 4');
+    expect(rf.edges[3].style?.strokeLinecap).toBe('round');
+
+    // Roundtrip back to JSON Canvas
+    const serialized = reactFlowToJsonCanvas(rf.nodes, rf.edges);
+    const parsed = parseCanvasJson(serialized);
+    expect(parsed.nodes.map((n) => n.strokeStyle)).toEqual(styles);
+    expect(parsed.edges.map((e) => e.strokeStyle)).toEqual(styles);
+
+    // Helper functions
+    expect(normalizeCanvasStrokeStyle('unknown')).toBe('solid');
+    expect(getSvgStrokeDasharray('solid', 'px')).toBeUndefined();
+    expect(getSvgStrokeDasharray('dotted', 'viewbox')).toBe('1.5 4.5');
+    expect(getSvgStrokeDasharray('dashed', 'px')).toBe('8 5');
+    expect(getSvgStrokeDasharray('dash-dot', 'px')).toBe('10 4 2 4');
+    expect(getSvgStrokeLinecap('dotted')).toBe('round');
+    expect(getSvgStrokeLinecap('dash-dot')).toBe('round');
+    expect(getSvgStrokeLinecap('dashed')).toBeUndefined();
+    expect(getCssBorderStyle('solid')).toBe('solid');
+    expect(getCssBorderStyle('dotted')).toBe('dotted');
+    expect(getCssBorderStyle('dashed')).toBe('dashed');
+    expect(getCssBorderStyle('dash-dot')).toBe('dashed');
   });
 });

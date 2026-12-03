@@ -3,6 +3,8 @@ import { Handle, Position, NodeResizer, type NodeProps, useReactFlow } from '@xy
 import { resolveCanvasColor } from '../../../../shared/canvasTypes';
 import { useCanvasContext } from '../CanvasContext';
 import { CanvasNodeHiddenBadge } from './CanvasNodeHiddenBadge';
+import { renderDashDotBorderOverlay } from './canvasShapeGeometry';
+import { parseOptionalCanvasStrokeStyle, getCssBorderStyle } from '../canvasStrokeUtils';
 import { useTranslation } from '../../../i18n';
 
 export const CanvasGroupNode: React.FC<NodeProps> = ({ id, data, selected, width, height }) => {
@@ -29,19 +31,25 @@ export const CanvasGroupNode: React.FC<NodeProps> = ({ id, data, selected, width
   };
 
   const customColor = resolveCanvasColor(data.color as string);
+  const rawStrokeStyle = parseOptionalCanvasStrokeStyle(data.strokeStyle);
+  const effectiveStrokeStyle = rawStrokeStyle ?? 'dashed';
   const strokeColor = customColor || (selected ? 'var(--accent-color, #7852ee)' : 'var(--border-color, #444)');
   const fillColor = customColor ? `${customColor}0d` : 'rgba(255, 255, 255, 0.02)';
+  const isDashDot = rawStrokeStyle === 'dash-dot';
 
   return (
     <div
-      className={`canvas-custom-node canvas-group-node ${selected ? 'selected' : ''}`}
+      className={`canvas-custom-node canvas-group-node stroke-${effectiveStrokeStyle} ${selected ? 'selected' : ''}`}
+      data-stroke-style={effectiveStrokeStyle}
       style={{
         width: '100%',
         height: '100%',
-        borderColor: strokeColor,
+        borderColor: isDashDot ? 'transparent' : strokeColor,
+        borderStyle: rawStrokeStyle ? getCssBorderStyle(rawStrokeStyle) : undefined,
         backgroundColor: fillColor,
       }}
     >
+      {isDashDot && renderDashDotBorderOverlay(strokeColor, 10, 2)}
       <NodeResizer
         isVisible={selected && !readOnly}
         minWidth={150}

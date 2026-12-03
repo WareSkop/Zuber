@@ -11,6 +11,7 @@ import { resolveDecryptedAttachmentUrl } from '../../../crypto/encryptedAttachme
 import { useCanvasContext } from '../CanvasContext';
 import { CanvasNodeHiddenBadge } from './CanvasNodeHiddenBadge';
 import { renderShapeSvgElements, isImageFilePath } from './canvasShapeGeometry';
+import { normalizeCanvasStrokeStyle } from '../canvasStrokeUtils';
 import { useTranslation } from '../../../i18n';
 
 export const CanvasShapeNode: React.FC<NodeProps> = ({ id, data, selected, width, height }) => {
@@ -248,6 +249,7 @@ export const CanvasShapeNode: React.FC<NodeProps> = ({ id, data, selected, width
   };
 
   // Shape SVG Geometry & Theme adaptation
+  const strokeStyle = normalizeCanvasStrokeStyle(data.strokeStyle);
   const strokeColor = customColor || (selected ? 'var(--accent-color, #d4af37)' : 'var(--border-strong, #64748b)');
   const strokeWidth = selected ? '2.5' : '2';
   const baseFill = 'var(--bg-secondary, #1e293b)';
@@ -257,7 +259,8 @@ export const CanvasShapeNode: React.FC<NodeProps> = ({ id, data, selected, width
 
   return (
     <div
-      className={`canvas-custom-node canvas-shape-node shape-${shape} ${selected ? 'selected' : ''}`}
+      className={`canvas-custom-node canvas-shape-node shape-${shape} stroke-${strokeStyle} ${selected ? 'selected' : ''}`}
+      data-stroke-style={strokeStyle}
       style={{
         width: '100%',
         height: '100%',
@@ -306,7 +309,7 @@ export const CanvasShapeNode: React.FC<NodeProps> = ({ id, data, selected, width
         }}
         aria-hidden="true"
       >
-        {renderShapeSvgElements(shape, baseFill, fillColor, strokeColor, strokeWidth)}
+        {renderShapeSvgElements(shape, baseFill, fillColor, strokeColor, strokeWidth, strokeStyle)}
       </svg>
 
       {/* Content Container */}

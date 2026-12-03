@@ -26,6 +26,7 @@ import {
   type OnReconnect,
 } from '@xyflow/react';
 import { ChevronLeft, ChevronRight, X, FilePlus, Plus, FolderPlus, ChevronDown } from 'lucide-react';
+import { getEdgeStrokeStyleProps } from './canvasStrokeUtils';
 
 import {
   COMPACT_FILE_NODE_SIZE,
@@ -1407,9 +1408,15 @@ const CanvasEditorInner: React.FC<CanvasEditorProps> = ({
   // Inspector action handlers
   const handleUpdateNodeData = useCallback(
     (nodeId: string, partialData: Record<string, any>) => {
+      const isMulti = selectedNodes.length > 1 && selectedNodes.some((n) => n.id === nodeId);
+      const applyToMulti = isMulti && ('strokeStyle' in partialData || 'color' in partialData);
+      const targetNodeIds = applyToMulti
+        ? new Set(selectedNodes.map((n) => n.id))
+        : new Set([nodeId]);
+
       setNodes((nds) => {
         const next = nds.map((n) => {
-          if (n.id !== nodeId) return n;
+          if (!targetNodeIds.has(n.id)) return n;
           return {
             ...n,
             data: { ...n.data, ...partialData },
@@ -1420,14 +1427,22 @@ const CanvasEditorInner: React.FC<CanvasEditorProps> = ({
         return next;
       });
     },
-    [setNodes, pushHistory, triggerAutoSave, edges]
+    [setNodes, pushHistory, triggerAutoSave, edges, selectedNodes]
   );
 
   const handleUpdateEdgeData = useCallback(
     (edgeId: string, partialData: Record<string, any>, labelText?: string) => {
+      const isMulti = selectedEdges.length > 1 && selectedEdges.some((e) => e.id === edgeId);
+      const applyToMulti =
+        isMulti &&
+        ('strokeStyle' in partialData || 'color' in partialData || 'edgeStyle' in partialData);
+      const targetEdgeIds = applyToMulti
+        ? new Set(selectedEdges.map((e) => e.id))
+        : new Set([edgeId]);
+
       setEdges((eds) => {
         const next = eds.map((e) => {
-          if (e.id !== edgeId) return e;
+          if (!targetEdgeIds.has(e.id)) return e;
           const mergedData = { ...e.data, ...partialData };
           const strokeColor = resolveCanvasColor(mergedData.color) || 'var(--border-strong, #888)';
           const edgeType =
@@ -1436,12 +1451,27 @@ const CanvasEditorInner: React.FC<CanvasEditorProps> = ({
               : mergedData.edgeStyle === 'step'
                 ? 'smoothstep'
                 : 'default';
+          const strokeProps = getEdgeStrokeStyleProps(mergedData.strokeStyle);
+          const nextStyle: React.CSSProperties = {
+            ...e.style,
+            stroke: strokeColor,
+          };
+          if (strokeProps.strokeDasharray) {
+            nextStyle.strokeDasharray = strokeProps.strokeDasharray;
+          } else {
+            delete nextStyle.strokeDasharray;
+          }
+          if (strokeProps.strokeLinecap) {
+            nextStyle.strokeLinecap = strokeProps.strokeLinecap;
+          } else {
+            delete nextStyle.strokeLinecap;
+          }
 
           const updated: Edge = {
             ...e,
-            label: typeof labelText === 'string' ? labelText : e.label,
+            label: e.id === edgeId && typeof labelText === 'string' ? labelText : e.label,
             type: edgeType,
-            style: { ...e.style, stroke: strokeColor },
+            style: nextStyle,
             data: mergedData,
           };
 
@@ -1474,7 +1504,7 @@ const CanvasEditorInner: React.FC<CanvasEditorProps> = ({
         return next;
       });
     },
-    [setEdges, pushHistory, triggerAutoSave, nodes]
+    [setEdges, pushHistory, triggerAutoSave, nodes, selectedEdges]
   );
 
   const handleDuplicateNode = useCallback(

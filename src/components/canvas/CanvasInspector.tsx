@@ -22,9 +22,11 @@ import {
   OBSIDIAN_CANVAS_COLORS,
   type CanvasShape,
   type CanvasEdgeStyle,
+  type CanvasStrokeStyle,
   type CanvasFileDisplayMode,
 } from '../../../shared/canvasTypes';
 import { isImageFilePath, renderShapeMiniIcon } from './nodes/canvasShapeGeometry';
+import { normalizeCanvasStrokeStyle } from './canvasStrokeUtils';
 import { useTranslation } from '../../i18n';
 
 interface CanvasInspectorProps {
@@ -61,7 +63,7 @@ export const CanvasInspector: React.FC<CanvasInspectorProps> = ({
   const { t } = useTranslation();
   const inspectorRef = React.useRef<HTMLDivElement>(null);
   const [edgeLabel, setEdgeLabel] = useState('');
-  const [activePopover, setActivePopover] = useState<'shape' | 'color' | 'link' | null>(null);
+  const [activePopover, setActivePopover] = useState<'shape' | 'color' | 'stroke' | 'link' | null>(null);
   const [linkSearch, setLinkSearch] = useState('');
   const [externalLinkInput, setExternalLinkInput] = useState('');
   const [posStyle, setPosStyle] = useState<React.CSSProperties | undefined>(undefined);
@@ -183,6 +185,52 @@ export const CanvasInspector: React.FC<CanvasInspectorProps> = ({
     { shape: 'workstation', label: t('canvas.shapeWorkstation'), icon: renderShapeMiniIcon('workstation', 20) },
   ];
 
+  const renderStrokePreviewSvg = (style: CanvasStrokeStyle, width = 26) => {
+    const dash =
+      style === 'dotted'
+        ? '1.5 4.5'
+        : style === 'dashed'
+          ? '6 3.5'
+          : style === 'dash-dot'
+            ? '7 3 1.5 3'
+            : undefined;
+    const linecap = style === 'dotted' || style === 'dash-dot' ? 'round' : undefined;
+    return (
+      <svg
+        width={width}
+        height={12}
+        viewBox="0 0 26 12"
+        aria-hidden="true"
+        className="inspector-stroke-preview-svg"
+      >
+        <line
+          x1="2"
+          y1="6"
+          x2="24"
+          y2="6"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeDasharray={dash}
+          strokeLinecap={linecap}
+        />
+      </svg>
+    );
+  };
+
+  const strokeStylePresets: { style: CanvasStrokeStyle; label: string }[] = [
+    { style: 'solid', label: t('canvas.strokeSolid', 'Durchgehend') },
+    { style: 'dotted', label: t('canvas.strokeDotted', 'Punkte') },
+    { style: 'dashed', label: t('canvas.strokeDashed', 'Strichliert') },
+    { style: 'dash-dot', label: t('canvas.strokeDashDot', 'Strich-Punkt') },
+  ];
+
+  const activeNodeStrokeStyle: CanvasStrokeStyle = normalizeCanvasStrokeStyle(
+    selectedNode?.data?.strokeStyle ?? (selectedNode?.type === 'canvasGroup' ? 'dashed' : 'solid')
+  );
+  const activeEdgeStrokeStyle: CanvasStrokeStyle = normalizeCanvasStrokeStyle(
+    selectedEdge?.data?.strokeStyle
+  );
+
   return (
     <div ref={inspectorRef} className="canvas-floating-inspector nodrag nowheel" style={posStyle}>
       {/* --- NODE INSPECTOR --- */}
@@ -282,6 +330,48 @@ export const CanvasInspector: React.FC<CanvasInspectorProps> = ({
                     }}
                     title={c.label}
                   />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Stroke / Line Style Picker for Nodes */}
+          <div className="inspector-popover-anchor">
+            <button
+              type="button"
+              className={`inspector-tool-btn inspector-stroke-style-trigger ${activePopover === 'stroke' ? 'active' : ''}`}
+              onClick={() => setActivePopover((v) => (v === 'stroke' ? null : 'stroke'))}
+              title={t('canvas.changeStrokeStyle', 'Linienart ändern')}
+              aria-label={t('canvas.changeStrokeStyle', 'Linienart ändern')}
+            >
+              {renderStrokePreviewSvg(activeNodeStrokeStyle, 20)}
+              <span className="inspector-btn-label">{t('canvas.strokeStyle', 'Linienart')}</span>
+            </button>
+            {activePopover === 'stroke' && (
+              <div
+                ref={popoverRef}
+                className="inspector-dropdown-menu inspector-stroke-picker-popover canvas-inspector-popover"
+                role="menu"
+                aria-label={t('canvas.strokeStyle', 'Linienart')}
+              >
+                {strokeStylePresets.map((preset) => (
+                  <button
+                    key={preset.style}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeNodeStrokeStyle === preset.style}
+                    data-stroke-style-option={preset.style}
+                    className={`inspector-stroke-option ${activeNodeStrokeStyle === preset.style ? 'active' : ''}`}
+                    onClick={() => {
+                      onUpdateNodeData(selectedNode.id, { strokeStyle: preset.style });
+                      setActivePopover(null);
+                    }}
+                    title={preset.label}
+                  >
+                    {renderStrokePreviewSvg(preset.style, 28)}
+                    <span className="inspector-stroke-option-label">{preset.label}</span>
+                    {activeNodeStrokeStyle === preset.style && <Check size={12} className="inspector-stroke-check" />}
+                  </button>
                 ))}
               </div>
             )}
@@ -525,6 +615,47 @@ export const CanvasInspector: React.FC<CanvasInspectorProps> = ({
                     }}
                     title={c.label}
                   />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Stroke / Line Style Picker for Edges */}
+          <div className="inspector-popover-anchor">
+            <button
+              type="button"
+              className={`inspector-tool-btn inspector-stroke-style-trigger ${activePopover === 'stroke' ? 'active' : ''}`}
+              onClick={() => setActivePopover((v) => (v === 'stroke' ? null : 'stroke'))}
+              title={t('canvas.changeStrokeStyle', 'Linienart ändern')}
+              aria-label={t('canvas.changeStrokeStyle', 'Linienart ändern')}
+            >
+              {renderStrokePreviewSvg(activeEdgeStrokeStyle, 22)}
+            </button>
+            {activePopover === 'stroke' && (
+              <div
+                ref={popoverRef}
+                className="inspector-dropdown-menu inspector-stroke-picker-popover canvas-inspector-popover"
+                role="menu"
+                aria-label={t('canvas.strokeStyle', 'Linienart')}
+              >
+                {strokeStylePresets.map((preset) => (
+                  <button
+                    key={preset.style}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeEdgeStrokeStyle === preset.style}
+                    data-stroke-style-option={preset.style}
+                    className={`inspector-stroke-option ${activeEdgeStrokeStyle === preset.style ? 'active' : ''}`}
+                    onClick={() => {
+                      onUpdateEdgeData(selectedEdge.id, { strokeStyle: preset.style }, edgeLabel);
+                      setActivePopover(null);
+                    }}
+                    title={preset.label}
+                  >
+                    {renderStrokePreviewSvg(preset.style, 28)}
+                    <span className="inspector-stroke-option-label">{preset.label}</span>
+                    {activeEdgeStrokeStyle === preset.style && <Check size={12} className="inspector-stroke-check" />}
+                  </button>
                 ))}
               </div>
             )}
