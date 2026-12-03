@@ -523,7 +523,7 @@ Dieses Modul wird sowohl vom Node.js-Backend als auch vom React-Frontend importi
 
 ### Typen (`shared/types.ts`)
 - `AiProviderPreset = 'ollama' | 'gemini' | 'openrouter' | 'openai' | 'custom'`
-- `AiProviderConfig`: `{ enabled, preset, baseUrl, apiKey?, hasApiKey?, model, isLocal, maxInputChars? }` (`apiKey` wird niemals an den Client ausgeliefert)
+- `AiProviderConfig`: `{ enabled, preset, baseUrl, apiKey?, hasApiKey?, model, isLocal, maxInputChars?, timeoutMs? }` (`apiKey` wird niemals an den Client ausgeliefert; `timeoutMs` Standard `60000 ms` lokal / `30000 ms` Cloud)
 - `AiConfig`: `{ enabled: boolean; primary: AiProviderConfig; fallback: AiProviderConfig }`
 - `AiTestResponse`: `{ ok: boolean; latencyMs?: number; error?: string }`
 - `AiGenerateExcerptResponse`: `{ ok: boolean; excerpt?: string; providerUsed?: 'primary' | 'fallback'; error?: string }`

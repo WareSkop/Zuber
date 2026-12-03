@@ -2895,6 +2895,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             />
                           </div>
                         )}
+
+                        <div className="settings-field">
+                          <label>{t('ai.timeoutSecondsLabel', 'Timeout (Sekunden)')}</label>
+                          <input
+                            type="number"
+                            min={5}
+                            max={600}
+                            className="settings-input"
+                            value={Math.round(
+                              (provider.timeoutMs ?? (provider.isLocal ? 60000 : 30000)) / 1000
+                            )}
+                            onChange={(e) => {
+                              const secs = Number(e.target.value);
+                              updateAiProviderField(target, {
+                                timeoutMs:
+                                  Number.isFinite(secs) && secs > 0
+                                    ? Math.min(600, Math.max(1, Math.round(secs))) * 1000
+                                    : undefined,
+                              });
+                            }}
+                          />
+                        </div>
                       </div>
 
                       <label className="settings-toggle-row" style={{ marginTop: '8px' }}>

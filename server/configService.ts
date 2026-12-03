@@ -66,6 +66,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
     model: 'llama3.2',
     isLocal: true,
     maxInputChars: 12000,
+    timeoutMs: 60000,
   },
   fallback: {
     enabled: false,
@@ -74,6 +75,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
     apiKey: '',
     model: 'gemini-2.5-flash',
     isLocal: false,
+    timeoutMs: 30000,
   },
 };
 
@@ -547,6 +549,15 @@ export class ConfigService {
             ? cur.maxInputChars
             : undefined;
 
+      const timeoutMs =
+        typeof incoming.timeoutMs === 'number' &&
+        Number.isFinite(incoming.timeoutMs) &&
+        incoming.timeoutMs > 0
+          ? Math.min(600000, Math.max(1000, Math.round(incoming.timeoutMs)))
+          : incoming.timeoutMs === undefined
+            ? cur.timeoutMs
+            : undefined;
+
       return {
         enabled: typeof incoming.enabled === 'boolean' ? incoming.enabled : cur.enabled,
         preset,
@@ -558,6 +569,7 @@ export class ConfigService {
         model: typeof incoming.model === 'string' ? incoming.model.trim() : cur.model,
         isLocal: typeof incoming.isLocal === 'boolean' ? incoming.isLocal : cur.isLocal,
         ...(maxInputChars !== undefined ? { maxInputChars } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       };
     };
 

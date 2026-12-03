@@ -1312,10 +1312,14 @@ export const api = {
     target: 'primary' | 'fallback';
     config?: Partial<AiProviderConfig>;
   }): Promise<AiTestResponse> {
+    const providerTimeoutMs =
+      typeof payload.config?.timeoutMs === 'number' && payload.config.timeoutMs > 0
+        ? payload.config.timeoutMs
+        : 60000;
     return apiFetch('/api/ai/test', {
       method: 'POST',
       body: JSON.stringify(payload),
-      timeoutMs: 35000,
+      timeoutMs: Math.min(615000, Math.max(35000, providerTimeoutMs + 10000)),
     });
   },
 
@@ -1323,7 +1327,7 @@ export const api = {
     return apiFetch('/api/ai/generate-excerpt', {
       method: 'POST',
       body: JSON.stringify({ path }),
-      timeoutMs: 45000,
+      timeoutMs: 180000,
     });
   },
 };

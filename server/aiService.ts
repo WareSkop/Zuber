@@ -17,7 +17,6 @@ export const EXCERPT_SYSTEM_PROMPT =
   'and respond ONLY with a valid JSON object in the exact format: {"excerpt": "<summary>"}';
 
 const DEFAULT_PRIMARY_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
-const DEFAULT_LOCAL_CONNECT_TIMEOUT_MS = 3000;
 const DEFAULT_TOTAL_REQUEST_TIMEOUT_MS = 30000;
 const DEFAULT_IDLE_DEBOUNCE_MS = 60 * 1000; // 60 seconds
 const DEFAULT_RECENT_MODIFICATION_GUARD_MS = 15 * 60 * 1000; // 15 minutes
@@ -90,7 +89,6 @@ export class AiService {
   private readonly gitService?: GitService;
   private readonly fetchImpl: typeof fetch;
   private readonly primaryCooldownMs: number;
-  private readonly localConnectTimeoutMs: number;
   private readonly totalRequestTimeoutMs: number;
   private readonly idleDebounceMs: number;
   private readonly recentModificationGuardMs: number;
@@ -117,7 +115,6 @@ export class AiService {
     this.gitService = gitService;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.primaryCooldownMs = options.primaryCooldownMs ?? DEFAULT_PRIMARY_COOLDOWN_MS;
-    this.localConnectTimeoutMs = options.localConnectTimeoutMs ?? DEFAULT_LOCAL_CONNECT_TIMEOUT_MS;
     this.totalRequestTimeoutMs = options.totalRequestTimeoutMs ?? DEFAULT_TOTAL_REQUEST_TIMEOUT_MS;
     this.idleDebounceMs = options.idleDebounceMs ?? DEFAULT_IDLE_DEBOUNCE_MS;
     this.recentModificationGuardMs =
@@ -188,6 +185,17 @@ export class AiService {
     );
   }
 
+  private resolveTimeoutMs(provider: AiProviderConfig): number {
+    if (
+      typeof provider.timeoutMs === 'number' &&
+      Number.isFinite(provider.timeoutMs) &&
+      provider.timeoutMs > 0
+    ) {
+      return Math.min(600000, Math.max(1000, Math.round(provider.timeoutMs)));
+    }
+    return provider.isLocal ? Math.max(60000, this.totalRequestTimeoutMs) : this.totalRequestTimeoutMs;
+  }
+
   private async callChatCompletions(
     provider: AiProviderConfig,
     userContent: string,
@@ -197,61 +205,70 @@ export class AiService {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
-    if (provider.apiKey && provider.apiKey.trim()) {
-      headers['Authorization'] = `Bearer ${provider.apiKey.trim()}`;
+    const hasAuth = Boolean(provider.apiKey && provider.apiKey.trim());
+    if (hasAuth) {
+      headers['Authorization'] = `Bearer ${provider.apiKey!.trim()}`;
     }
 
+    const requestBodyObj = {
+      model: provider.model,
+      temperature: 0.2,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userContent },
+      ],
+    };
+    const requestBodyJson = JSON.stringify(requestBodyObj);
+    const effectiveTimeoutMs = this.resolveTimeoutMs(provider);
+    const startedAt = this.now();
+
+    serverLogger.debug(
+      'ai',
+      `-> POST ${endpoint} (preset=${provider.preset}, isLocal=${provider.isLocal}, timeout=${effectiveTimeoutMs}ms, auth=${hasAuth ? 'Bearer ***' : 'none'})`,
+      requestBodyJson
+    );
+
     const controller = new AbortController();
-    // For local hosts, apply fast-fail timeout if headers don't arrive within localConnectTimeoutMs,
-    // and enforce totalRequestTimeoutMs for the full response body.
-    let headersReceived = false;
-    let connectTimer: ReturnType<typeof setTimeout> | null = null;
-    if (provider.isLocal) {
-      connectTimer = setTimeout(() => {
-        if (!headersReceived) {
-          controller.abort(new Error('Local AI host connect timeout'));
-        }
-      }, this.localConnectTimeoutMs);
-    }
     const totalTimer = setTimeout(() => {
-      controller.abort(new Error('AI request timed out'));
-    }, this.totalRequestTimeoutMs);
+      controller.abort(new Error(`AI request timed out after ${effectiveTimeoutMs}ms`));
+    }, effectiveTimeoutMs);
 
     try {
       const response = await this.fetchImpl(endpoint, {
         method: 'POST',
         headers,
         signal: controller.signal,
-        body: JSON.stringify({
-          model: provider.model,
-          temperature: 0.2,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userContent },
-          ],
-        }),
+        body: requestBodyJson,
       });
-      headersReceived = true;
-      if (connectTimer) {
-        clearTimeout(connectTimer);
-        connectTimer = null;
+
+      const elapsedMs = Math.max(0, this.now() - startedAt);
+      let rawResponseText = '';
+      try {
+        rawResponseText = await response.text();
+      } catch (readErr: any) {
+        serverLogger.debug(
+          'ai',
+          `<- HTTP ${response.status} ${endpoint} (${elapsedMs}ms) [failed to read body: ${readErr?.message || String(readErr)}]`
+        );
       }
 
+      serverLogger.debug(
+        'ai',
+        `<- HTTP ${response.status} ${endpoint} (${elapsedMs}ms)`,
+        rawResponseText || '(empty body)'
+      );
+
       if (!response.ok) {
-        let errText = '';
-        try {
-          errText = await response.text();
-        } catch {}
         throw new ProviderError(
-          `HTTP ${response.status}${errText ? `: ${errText.slice(0, 200)}` : ''}`,
+          `HTTP ${response.status}${rawResponseText ? `: ${rawResponseText.slice(0, 200)}` : ''}`,
           { statusCode: response.status, isNetworkOrTimeout: false }
         );
       }
 
       let payload: any;
       try {
-        payload = await response.json();
+        payload = JSON.parse(rawResponseText);
       } catch (err: any) {
         throw new ProviderError(`Invalid HTTP JSON body: ${err?.message || String(err)}`);
       }
@@ -259,21 +276,41 @@ export class AiService {
       const content = payload?.choices?.[0]?.message?.content;
       return parseExcerptJsonResponse(content);
     } catch (err: any) {
+      const elapsedMs = Math.max(0, this.now() - startedAt);
       if (err instanceof ProviderError) {
         throw err;
       }
-      const msg = err?.message || String(err);
+      const abortReason = controller.signal.aborted ? controller.signal.reason : undefined;
+      const msg =
+        abortReason instanceof Error
+          ? abortReason.message
+          : typeof abortReason === 'string' && abortReason
+            ? abortReason
+            : err?.message || String(err);
       const code = err?.code || err?.cause?.code || '';
       const isNetwork =
+        controller.signal.aborted ||
         err?.name === 'AbortError' ||
         code === 'ECONNREFUSED' ||
         code === 'ETIMEDOUT' ||
         code === 'EHOSTUNREACH' ||
         code === 'ENOTFOUND' ||
-        /timeout|abort|fetch failed|econnrefused|etimedout|network/i.test(msg);
+        /timeout|timed out|abort|fetch failed|econnrefused|etimedout|network/i.test(msg);
+
+      serverLogger.debug(
+        'ai',
+        `<- ERROR ${endpoint} (${elapsedMs}ms): ${msg}`,
+        {
+          name: err?.name,
+          code: code || undefined,
+          aborted: controller.signal.aborted,
+          timeoutMs: effectiveTimeoutMs,
+          cause: err?.cause ? String(err.cause) : undefined,
+        }
+      );
+
       throw new ProviderError(msg, { isNetworkOrTimeout: isNetwork });
     } finally {
-      if (connectTimer) clearTimeout(connectTimer);
       clearTimeout(totalTimer);
     }
   }

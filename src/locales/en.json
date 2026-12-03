@@ -1146,6 +1146,7 @@
     "apiKeyPlaceholder": "Optional for local servers, required for cloud APIs",
     "modelLabel": "Model",
     "maxInputCharsLabel": "Max Input Characters (fallback trigger)",
+    "timeoutSecondsLabel": "Request Timeout (seconds)",
     "isLocalLabel": "Local Server (encrypted .zenc notes allowed)",
     "testConnection": "Test Connection",
     "testingConnection": "Testing...",

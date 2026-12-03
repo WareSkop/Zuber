@@ -8,6 +8,7 @@ import { ConfigService, configService } from './configService';
 import { VaultService } from './vaultService';
 import { createApp } from './index';
 import { AiService, EXCERPT_SYSTEM_PROMPT, parseExcerptJsonResponse } from './aiService';
+import { serverLogger } from './logger';
 import type { AiConfig } from '../shared/types';
 
 function makeJsonResponse(content: string, status = 200): Response {
@@ -273,6 +274,51 @@ describe('AI Service (Primary/Fallback Router, Privacy Guard, Secret Masking & I
       expect(svc.isPrimaryInCooldown()).toBe(false);
       await svc.generateExcerptForText(LONG_NOTE_BODY);
       expect(urls[3]).toContain('127.0.0.1:11434');
+    });
+
+    it('logs full outgoing JSON request (without API key) and full raw response body in debug mode and persists configurable timeoutMs', async () => {
+      const prevLevel = serverLogger.getLevel();
+      const debugSpy = vi.spyOn(serverLogger, 'debug');
+      try {
+        serverLogger.setLevel('debug');
+        const cfg = makeBaseAiConfig();
+        cfg.primary.timeoutMs = 90000;
+        const masked = unitConfig.updateAiConfig(cfg);
+        expect(masked.primary.timeoutMs).toBe(90000);
+
+        const rawProviderJson = JSON.stringify({
+          id: 'chatcmpl-ollama-debug',
+          choices: [{ message: { content: '{"excerpt": "Debug logged summary."}' } }],
+        });
+        const fetchMock = vi.fn(
+          async () =>
+            new Response(rawProviderJson, {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+        );
+
+        const svc = new AiService(unitConfig, unitVault, undefined, {
+          fetchImpl: fetchMock as unknown as typeof fetch,
+        });
+
+        const res = await svc.generateExcerptForText(LONG_NOTE_BODY);
+        expect(res.excerpt).toBe('Debug logged summary.');
+
+        const aiDebugCalls = debugSpy.mock.calls.filter((c) => c[0] === 'ai');
+        const reqCall = aiDebugCalls.find((c) => String(c[1]).includes('-> POST'));
+        const resCall = aiDebugCalls.find((c) => String(c[1]).includes('<- HTTP 200'));
+        expect(reqCall).toBeDefined();
+        expect(String(reqCall![1])).toContain('timeout=90000ms');
+        expect(String(reqCall![2])).toContain(LONG_NOTE_BODY);
+        expect(String(reqCall![1]) + String(reqCall![2])).not.toContain('local-secret');
+
+        expect(resCall).toBeDefined();
+        expect(String(resCall![2])).toBe(rawProviderJson);
+      } finally {
+        debugSpy.mockRestore();
+        serverLogger.setLevel(prevLevel);
+      }
     });
   });
 

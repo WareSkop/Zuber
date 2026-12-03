@@ -362,6 +362,7 @@ export interface AiProviderConfig {
   model: string;
   isLocal: boolean;
   maxInputChars?: number;   // Optional char limit on primary (e.g. 12000)
+  timeoutMs?: number;       // Request timeout in milliseconds (default: 60000 local / 30000 cloud)
 }
 
 export interface AiConfig {
