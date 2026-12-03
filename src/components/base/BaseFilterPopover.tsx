@@ -1,8 +1,16 @@
-import React from 'react';
-import { Filter, Plus, Trash2, X, Folder, Tag, FileText } from 'lucide-react';
-import type { BaseFilterRule, FilterOperator } from '../../base/baseConfig';
+import React, { useMemo } from 'react';
+import { Filter, Plus, Trash2, X } from 'lucide-react';
+import {
+  extractPropertyValues,
+  type BaseFilterRule,
+  type FilterOperator,
+} from '../../base/baseConfig';
 import { useTranslation } from '../../i18n';
 import { BottomSheet, useIsMobile } from '../BottomSheet';
+import {
+  SearchableSelect,
+  type SearchableSelectOption,
+} from './SearchableSelect';
 
 export interface BaseFilterPopoverProps {
   isOpen: boolean;
@@ -13,6 +21,7 @@ export interface BaseFilterPopoverProps {
   vaultFolders: string[];
   vaultTags: string[];
   vaultNotes?: { path: string; name: string }[];
+  allFiles?: any[];
 }
 
 export const BaseFilterPopover: React.FC<BaseFilterPopoverProps> = ({
@@ -24,18 +33,52 @@ export const BaseFilterPopover: React.FC<BaseFilterPopoverProps> = ({
   vaultFolders,
   vaultTags,
   vaultNotes = [],
+  allFiles = [],
 }) => {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
 
+  const sortedAvailableProperties = useMemo(() => {
+    return [...availableProperties].sort((a, b) =>
+      (a.label || a.key).localeCompare(b.label || b.key, undefined, {
+        sensitivity: 'base',
+        numeric: true,
+      })
+    );
+  }, [availableProperties]);
+
+  const folderOptions: SearchableSelectOption[] = useMemo(
+    () => vaultFolders.map((f) => ({ value: f, label: f })),
+    [vaultFolders]
+  );
+
+  const tagOptions: SearchableSelectOption[] = useMemo(
+    () => vaultTags.map((tg) => ({ value: tg, label: `#${tg}` })),
+    [vaultTags]
+  );
+
+  const noteOptions: SearchableSelectOption[] = useMemo(
+    () =>
+      vaultNotes.map((n) => ({
+        value: n.name,
+        label: n.name,
+        sublabel: n.path,
+        searchText: n.path,
+      })),
+    [vaultNotes]
+  );
+
   if (!isOpen) return null;
 
   const handleAddRule = () => {
+    const sortedFolders = [...vaultFolders].sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+    );
     const newRule: BaseFilterRule = {
       id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       field: 'file.inFolder',
       operator: '==',
-      value: vaultFolders[0] || '',
+      value: sortedFolders[0] || '',
     };
     onChangeRules([...rules, newRule]);
   };
@@ -82,8 +125,19 @@ export const BaseFilterPopover: React.FC<BaseFilterPopoverProps> = ({
   ) : (
     <div className="base-filter-rule-list">
       {rules.map((rule, idx) => {
-        const isSpecialFunc = rule.field === 'file.inFolder' || rule.field === 'file.hasTag' || rule.field === 'file.hasLink';
+        const isSpecialFunc =
+          rule.field === 'file.inFolder' ||
+          rule.field === 'file.hasTag' ||
+          rule.field === 'file.hasLink';
         const isValueless = rule.operator === 'isEmpty' || rule.operator === '!isEmpty';
+
+        const knownPropertyOptions: SearchableSelectOption[] =
+          !isSpecialFunc && !isValueless && !rule.field.startsWith('file.') && allFiles.length > 0
+            ? extractPropertyValues(allFiles, rule.field).map((val) => ({
+                value: val,
+                label: val,
+              }))
+            : [];
 
         return (
           <div key={rule.id} className="base-filter-rule-row">
@@ -103,9 +157,9 @@ export const BaseFilterPopover: React.FC<BaseFilterPopoverProps> = ({
                 <option value="file.folder">{t('base.filterPropFolder')}</option>
                 <option value="file.ext">{t('base.filterPropExt')}</option>
               </optgroup>
-              {availableProperties.length > 0 && (
+              {sortedAvailableProperties.length > 0 && (
                 <optgroup label={t('base.filterGroupFrontmatter')}>
-                  {availableProperties.map((p) => (
+                  {sortedAvailableProperties.map((p) => (
                     <option key={p.key} value={p.key}>
                       {p.label}
                     </option>
@@ -144,53 +198,50 @@ export const BaseFilterPopover: React.FC<BaseFilterPopoverProps> = ({
             {/* Value Input */}
             <div className="base-filter-val-wrapper">
               {rule.field === 'file.inFolder' ? (
-                <select
-                  className="base-filter-select val-select"
+                <SearchableSelect
+                  options={folderOptions}
+                  pinnedTopOption={{ value: '', label: t('base.filterRootFolder') }}
                   value={String(rule.value || '')}
-                  onChange={(e) => handleUpdateRule(idx, { value: e.target.value })}
-                >
-                  <option value="">{t('base.filterRootFolder')}</option>
-                  {vaultFolders.map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => handleUpdateRule(idx, { value: val })}
+                  placeholder={t('base.filterRootFolder')}
+                  allowCustomValue={true}
+                  inputClassName="base-filter-input val-input"
+                  ariaLabel={t('base.filterInFolderOption')}
+                />
               ) : rule.field === 'file.hasTag' ? (
-                <select
-                  className="base-filter-select val-select"
+                <SearchableSelect
+                  options={tagOptions}
                   value={String(rule.value || '')}
-                  onChange={(e) => handleUpdateRule(idx, { value: e.target.value })}
-                >
-                  <option value="" disabled>
-                    {t('base.filterSelectTag')}
-                  </option>
-                  {vaultTags.map((tagItem) => (
-                    <option key={tagItem} value={tagItem}>
-                      #{tagItem}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => handleUpdateRule(idx, { value: val })}
+                  placeholder={t('base.filterSelectTag')}
+                  allowCustomValue={true}
+                  stripLeadingHash={true}
+                  onCustomValueNormalize={(raw) => raw.trim().replace(/^#+/, '')}
+                  inputClassName="base-filter-input val-input"
+                  ariaLabel={t('base.filterHasTagOption')}
+                />
               ) : rule.field === 'file.hasLink' ? (
-                <div className="base-filter-note-input-wrapper">
-                  <input
-                    type="text"
-                    list={`datalist-notes-${rule.id}`}
-                    className="base-filter-input val-input"
-                    placeholder={t('base.targetNotePlaceholder')}
-                    value={String(rule.value ?? '')}
-                    onChange={(e) => handleUpdateRule(idx, { value: e.target.value })}
-                  />
-                  <datalist id={`datalist-notes-${rule.id}`}>
-                    {vaultNotes.map((n) => (
-                      <option key={n.path} value={n.name}>
-                        {n.path}
-                      </option>
-                    ))}
-                  </datalist>
-                </div>
+                <SearchableSelect
+                  options={noteOptions}
+                  value={String(rule.value ?? '')}
+                  onChange={(val) => handleUpdateRule(idx, { value: val })}
+                  placeholder={t('base.targetNotePlaceholder')}
+                  allowCustomValue={true}
+                  inputClassName="base-filter-input val-input"
+                  ariaLabel={t('base.filterHasLinkOption')}
+                />
               ) : isValueless ? (
                 <span className="base-filter-val-placeholder">—</span>
+              ) : knownPropertyOptions.length > 0 ? (
+                <SearchableSelect
+                  options={knownPropertyOptions}
+                  value={String(rule.value ?? '')}
+                  onChange={(val) => handleUpdateRule(idx, { value: val })}
+                  placeholder={t('base.filterValuePlaceholder')}
+                  allowCustomValue={true}
+                  inputClassName="base-filter-input"
+                  ariaLabel={rule.field}
+                />
               ) : (
                 <input
                   type="text"

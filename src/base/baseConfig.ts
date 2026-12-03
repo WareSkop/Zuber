@@ -705,7 +705,9 @@ export function extractVaultFolders(allNotes: any[]): string[] {
     }
   }
 
-  return Array.from(folderSet).sort();
+  return Array.from(folderSet).sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+  );
 }
 
 /**
@@ -724,7 +726,9 @@ export function extractVaultTags(allNotes: any[]): string[] {
     }
   }
 
-  return Array.from(tagSet).sort();
+  return Array.from(tagSet).sort((a, b) =>
+    a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+  );
 }
 
 /**

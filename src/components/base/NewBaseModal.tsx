@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Database, Folder, Tag, Link as LinkIcon, Table as TableIcon, LayoutGrid, X } from 'lucide-react';
 import { useTranslation } from '../../i18n';
+import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
 
 export interface NewBaseModalProps {
   isOpen: boolean;
@@ -29,12 +30,57 @@ export const NewBaseModal: React.FC<NewBaseModalProps> = ({
 }) => {
   const { t } = useTranslation();
 
+  const sortedFolders = useMemo(
+    () =>
+      [...vaultFolders].sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+      ),
+    [vaultFolders]
+  );
+
+  const sortedTags = useMemo(
+    () =>
+      [...vaultTags].sort((a, b) =>
+        a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+      ),
+    [vaultTags]
+  );
+
+  const sortedNotes = useMemo(
+    () =>
+      [...vaultNotes].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
+      ),
+    [vaultNotes]
+  );
+
+  const folderOptions: SearchableSelectOption[] = useMemo(
+    () => sortedFolders.map((f) => ({ value: f, label: f })),
+    [sortedFolders]
+  );
+
+  const tagOptions: SearchableSelectOption[] = useMemo(
+    () => sortedTags.map((tg) => ({ value: tg, label: `#${tg}` })),
+    [sortedTags]
+  );
+
+  const noteOptions: SearchableSelectOption[] = useMemo(
+    () =>
+      sortedNotes.map((n) => ({
+        value: n.name,
+        label: n.name,
+        sublabel: n.path,
+        searchText: n.path,
+      })),
+    [sortedNotes]
+  );
+
   const [name, setName] = useState('');
   const [folder, setFolder] = useState(initialFolder);
   const [scope, setScope] = useState<'folder' | 'tag' | 'link' | 'all'>('folder');
-  const [scopeFolder, setScopeFolder] = useState(initialFolder || vaultFolders[0] || '');
-  const [scopeTag, setScopeTag] = useState(vaultTags[0] || '');
-  const [scopeTargetNote, setScopeTargetNote] = useState(vaultNotes[0]?.name || '');
+  const [scopeFolder, setScopeFolder] = useState(initialFolder || sortedFolders[0] || '');
+  const [scopeTag, setScopeTag] = useState(sortedTags[0] || '');
+  const [scopeTargetNote, setScopeTargetNote] = useState(sortedNotes[0]?.name || '');
   const [viewType, setViewType] = useState<'table' | 'cards'>('table');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -104,18 +150,16 @@ export const NewBaseModal: React.FC<NewBaseModalProps> = ({
             {/* 2. Target Location */}
             <div className="new-base-form-group">
               <label className="new-base-form-label">{t('base.locationLabel')}</label>
-              <select
-                className="new-base-select"
+              <SearchableSelect
+                options={folderOptions}
+                pinnedTopOption={{ value: '', label: t('base.rootLocationOption') }}
                 value={folder}
-                onChange={(e) => setFolder(e.target.value)}
-              >
-                <option value="">{t('base.rootLocationOption')}</option>
-                {vaultFolders.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
+                onChange={setFolder}
+                placeholder={t('base.rootLocationOption')}
+                allowCustomValue={true}
+                inputClassName="new-base-input"
+                ariaLabel={t('base.locationLabel')}
+              />
             </div>
 
             {/* 3. Filter Scope / Source Options */}
@@ -136,19 +180,17 @@ export const NewBaseModal: React.FC<NewBaseModalProps> = ({
                     <span className="radio-label-text">{t('base.scopeInFolder')}</span>
                   </div>
                   {scope === 'folder' && (
-                    <div className="new-base-radio-sub">
-                      <select
-                        className="new-base-select sub-control"
+                    <div className="new-base-radio-sub" onClick={(e) => e.stopPropagation()}>
+                      <SearchableSelect
+                        options={folderOptions}
+                        pinnedTopOption={{ value: '', label: t('base.allFoldersOption') }}
                         value={scopeFolder}
-                        onChange={(e) => setScopeFolder(e.target.value)}
-                      >
-                        <option value="">{t('base.allFoldersOption')}</option>
-                        {vaultFolders.map((f) => (
-                          <option key={f} value={f}>
-                            {f}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setScopeFolder}
+                        placeholder={t('base.allFoldersOption')}
+                        allowCustomValue={true}
+                        inputClassName="new-base-input sub-control"
+                        ariaLabel={t('base.scopeInFolder')}
+                      />
                     </div>
                   )}
                 </label>
@@ -166,21 +208,18 @@ export const NewBaseModal: React.FC<NewBaseModalProps> = ({
                     <span className="radio-label-text">{t('base.scopeWithTag')}</span>
                   </div>
                   {scope === 'tag' && (
-                    <div className="new-base-radio-sub">
-                      <select
-                        className="new-base-select sub-control"
+                    <div className="new-base-radio-sub" onClick={(e) => e.stopPropagation()}>
+                      <SearchableSelect
+                        options={tagOptions}
                         value={scopeTag}
-                        onChange={(e) => setScopeTag(e.target.value)}
-                      >
-                        <option value="" disabled>
-                          {t('base.filterSelectTag')}
-                        </option>
-                        {vaultTags.map((tg) => (
-                          <option key={tg} value={tg}>
-                            #{tg}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setScopeTag}
+                        placeholder={t('base.filterSelectTag')}
+                        allowCustomValue={true}
+                        stripLeadingHash={true}
+                        onCustomValueNormalize={(raw) => raw.trim().replace(/^#+/, '')}
+                        inputClassName="new-base-input sub-control"
+                        ariaLabel={t('base.scopeWithTag')}
+                      />
                     </div>
                   )}
                 </label>
@@ -200,22 +239,16 @@ export const NewBaseModal: React.FC<NewBaseModalProps> = ({
                     </span>
                   </div>
                   {scope === 'link' && (
-                    <div className="new-base-radio-sub">
-                      <input
-                        type="text"
-                        list="new-base-target-notes-list"
-                        className="new-base-input sub-control"
-                        placeholder={t('base.targetNotePlaceholder') || 'Zielnotiz auswählen...'}
+                    <div className="new-base-radio-sub" onClick={(e) => e.stopPropagation()}>
+                      <SearchableSelect
+                        options={noteOptions}
                         value={scopeTargetNote}
-                        onChange={(e) => setScopeTargetNote(e.target.value)}
+                        onChange={setScopeTargetNote}
+                        placeholder={t('base.targetNotePlaceholder') || 'Zielnotiz auswählen...'}
+                        allowCustomValue={true}
+                        inputClassName="new-base-input sub-control"
+                        ariaLabel={t('base.scopeLinkedTo') || 'Zielnotiz'}
                       />
-                      <datalist id="new-base-target-notes-list">
-                        {vaultNotes.map((n) => (
-                          <option key={n.path} value={n.name}>
-                            {n.path}
-                          </option>
-                        ))}
-                      </datalist>
                     </div>
                   )}
                 </label>

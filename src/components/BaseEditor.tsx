@@ -800,6 +800,7 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
         vaultFolders={vaultFolders}
         vaultTags={vaultTags}
         vaultNotes={vaultNotes}
+        allFiles={allFiles}
       />
 
       {/* 3. Columns Modal */}

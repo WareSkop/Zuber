@@ -1018,10 +1018,10 @@ Zuber integriert eine vollständige, Obsidian-ähnliche Versionshistorie für al
   - **Sortierung & Gruppierung:** Schnellauswahl der Sortierspalte mit Auf-/Absteigend-Umschalter sowie Gruppierung nach Frontmatter-Eigenschaften.
   - **Spalten-Manager-Button:** Öffnet den Spalten-Manager (`BaseColumnsModal.tsx`).
   - **Modus-Umschalter:** Nahtloser Wechsel zwischen **Visueller Ansicht** und **YAML-Quelltext**.
-- **Visueller Filter-Builder (`BaseFilterPopover.tsx`):**
+- **Visueller Filter-Builder (`BaseFilterPopover.tsx` & `SearchableSelect.tsx`):**
   - Popover zur intuitiven Konfiguration von Filterregeln (`file.inFolder`, `file.hasTag`, `file.hasLink`, `file.ext` und benutzerdefinierte Frontmatter-Properties).
   - Dynamische Operatoren: `==`, `!=`, `>`, `<`, `>=`, `<=`, `contains`, `startsWith`, `!isEmpty`, `isEmpty`.
-  - Dropdowns für Ordner, Tags und Autocomplete-Suche für Zielnotizen (`file.hasLink`) direkt aus dem Vault-Index extrahiert.
+  - Durchsuchbare, alphabetisch sortierte Combobox (`SearchableSelect.tsx`, `localeCompare` mit `sensitivity: 'base'`) mit Echtzeit-Filterung, Tastaturnavigation (`↑`/`↓`/`Enter`/`Escape`) und Freitext-Fallback für Ordner, Tags (mit/ohne `#`), Zielnotizen (`file.hasLink`) sowie bekannte Frontmatter-Werte — identisch eingesetzt im Erstellungsdialog (`NewBaseModal.tsx`).
   - Filter-Chip-Anzeige: `[ 🔗 Verlinkt auf: [[Notizname]] × ]` mit `LinkIcon` und Schnell-Löschaktion.
 - **Interaktive Tabellenansicht (`BaseTableView.tsx`):**
   - **Spaltenbreiten anpassen:** Drag-Handles (`.col-resize-handle`) am rechten Rand jeder Spaltenüberschrift mit Live-Feedback und Speicherung in `columnSize`.
