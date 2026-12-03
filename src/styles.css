@@ -11037,21 +11037,173 @@ input:checked + .slider:before {
   padding: 20px;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 24px;
+  gap: 18px;
   align-items: start;
+  background: var(--bg-primary);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 720px) {
   .board-config-body,
   .base-board-config-grid {
     grid-template-columns: 1fr !important;
+    padding: 14px;
+    gap: 14px;
   }
 }
 
 .base-board-config-col {
   display: flex;
   flex-direction: column;
+  gap: 16px;
   min-width: 0;
+}
+
+/* Modern Section Cards inside Configure Board */
+.board-config-section {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.board-config-section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle, var(--border-color));
+}
+
+.board-config-section-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent-color, #4a88ff) 14%, transparent);
+  color: var(--accent-color, #4a88ff);
+  flex-shrink: 0;
+}
+
+.board-config-section-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.board-config-inline-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.board-config-field-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.board-config-field-limit {
+  flex: 0 0 118px;
+}
+
+.board-config-section .base-config-field-group {
+  margin-bottom: 0;
+  gap: 6px;
+}
+
+.board-config-section .board-config-field-last {
+  margin-bottom: 0;
+}
+
+/* Modern Form Controls scoped to Board Config Modal */
+.base-board-config-modal .base-config-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.base-board-config-modal .base-input,
+.base-board-config-modal .base-select {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-family: inherit;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.base-board-config-modal .base-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 32px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238892a0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px 14px;
+}
+
+.base-board-config-modal .base-input:hover,
+.base-board-config-modal .base-select:hover {
+  border-color: color-mix(in srgb, var(--accent-color, #4a88ff) 45%, var(--border-color));
+}
+
+.base-board-config-modal .base-input:focus,
+.base-board-config-modal .base-select:focus {
+  outline: none;
+  border-color: var(--accent-color, #4a88ff);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color, #4a88ff) 18%, transparent);
+}
+
+.base-board-config-modal .limit-input {
+  width: 100%;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.base-board-config-modal .searchable-select-control {
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.base-board-config-modal .searchable-select-control:focus-within {
+  border-color: var(--accent-color, #4a88ff);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color, #4a88ff) 18%, transparent);
+}
+
+.base-board-config-modal .searchable-select-control .base-input {
+  height: 34px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.base-board-config-modal .board-config-add-btn {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 /* Pinned Footer Bar */
@@ -11104,14 +11256,14 @@ input:checked + .slider:before {
 }
 
 .base-board-swimlane-hint {
-  background: var(--bg-secondary);
+  background: var(--bg-primary);
   border: 1px dashed var(--border-color);
   border-radius: 8px;
-  padding: 14px;
+  padding: 12px 14px;
   color: var(--text-muted);
   font-size: 12.5px;
   line-height: 1.5;
-  margin-top: 4px;
+  margin-top: 0;
 }
 
 /* ==========================================================================
@@ -11371,11 +11523,30 @@ input:checked + .slider:before {
 .base-board-column-config-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  background: var(--bg-secondary);
+  gap: 6px;
+  background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 6px;
-  padding: 6px 8px;
+  border-radius: 8px;
+  padding: 4px 8px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.base-board-column-config-row:focus-within {
+  border-color: var(--accent-color, #4a88ff);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color, #4a88ff) 16%, transparent);
+}
+
+.base-board-column-config-row .column-name-input,
+.base-board-column-config-row .swimlane-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .reorder-buttons {
@@ -11450,25 +11621,34 @@ input:checked + .slider:before {
 }
 
 .base-board-card-properties-section {
-  margin-top: 8px;
+  margin-top: 2px;
 }
 
 .base-card-props-hint {
-  margin: 0 0 6px 0;
+  margin: 0 0 4px 0;
   font-size: 12px;
+  color: var(--text-muted);
 }
 
 .base-board-card-props-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 260px;
+  gap: 5px;
+  max-height: 245px;
   overflow-y: auto;
   padding-right: 4px;
 }
 
 .base-card-prop-config-item {
   padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.base-card-prop-config-item:hover {
+  border-color: color-mix(in srgb, var(--accent-color, #4a88ff) 35%, var(--border-color));
 }
 
 .base-card-prop-config-right {
@@ -11483,35 +11663,36 @@ input:checked + .slider:before {
 }
 
 .base-card-zone-badge {
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--text-muted);
-  background: var(--bg-tertiary);
+  background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
-  padding: 1px 6px;
+  border-radius: 999px;
+  padding: 2px 8px;
   white-space: nowrap;
 }
 
 .base-card-prop-config-item.is-fixed-zone {
-  opacity: 0.88;
+  opacity: 0.85;
+  background: var(--bg-tertiary, var(--bg-primary));
 }
 
 .base-board-width-segmented {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
-  background: var(--bg-secondary);
+  background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 3px;
 }
 
 .base-board-width-btn {
-  padding: 6px 6px;
-  font-size: 11.5px;
+  padding: 7px 6px;
+  font-size: 12px;
   font-weight: 500;
-  border-radius: 4px;
+  border-radius: 6px;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -11519,19 +11700,19 @@ input:checked + .slider:before {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .base-board-width-btn:hover {
-  color: var(--text-normal);
+  color: var(--text-primary);
   background: var(--bg-hover);
 }
 
 .base-board-width-btn.is-active {
-  background: var(--bg-primary);
-  color: var(--accent-primary, var(--accent-color, #d4af37));
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  background: color-mix(in srgb, var(--accent-color, #4a88ff) 14%, var(--bg-secondary));
+  color: var(--accent-color, #4a88ff);
+  font-weight: 650;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
 /* Base Inline Block in Live-Preview & Reading */

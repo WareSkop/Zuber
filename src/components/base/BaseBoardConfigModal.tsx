@@ -1,5 +1,20 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Kanban, X, ArrowUp, ArrowDown, Plus, Trash2, CheckSquare, Square, GripVertical, Lock } from 'lucide-react';
+import {
+  Kanban,
+  X,
+  ArrowUp,
+  ArrowDown,
+  Plus,
+  Trash2,
+  CheckSquare,
+  Square,
+  GripVertical,
+  Lock,
+  Columns3,
+  Rows3,
+  LayoutGrid,
+  FilePlus2,
+} from 'lucide-react';
 import {
   extractPropertyValues,
   extractVaultProperties,
@@ -251,7 +266,7 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
     map.set('file.folder', displayNames['file.folder'] || t('base.folderPropertyLabel'));
 
     const isExcluded = (k: string) => {
-      if (!k || k === 'file.name' || k === 'tags') return true;
+      if (!k || k === 'file.name' || k.toLowerCase() === 'tags') return true;
       if (k.toLowerCase() === 'cardcolor' && !middleFieldsOrder.includes(k)) return true;
       return false;
     };
@@ -323,8 +338,10 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
       setNewSwimlaneName('');
 
       const rawOrder = Array.isArray(view.order) ? view.order : [];
-      setMiddleFieldsOrder(rawOrder.filter((k) => k !== 'file.name' && k !== 'tags'));
-      setShowTagsBottom(rawOrder.includes('tags'));
+      setMiddleFieldsOrder(
+        rawOrder.filter((k) => k !== 'file.name' && k.toLowerCase() !== 'tags')
+      );
+      setShowTagsBottom(rawOrder.some((k) => k.toLowerCase() === 'tags'));
       setOrderDirty(false);
     }
   }, [isOpen, view]);
@@ -599,406 +616,326 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
 
   const configBodyContent = (
     <div className="board-config-body modal-body base-modal-body base-board-config-grid scroller">
-            {/* LEFT COLUMN: Vertical Columns */}
-            <div className="base-board-config-column base-board-config-col base-board-config-left">
-              {/* 1. Group By Property */}
-              <div className="base-config-field-group">
-                <label className="base-config-label">
-                  {t('base.groupByProperty', 'Gruppieren nach')}:
-                </label>
-                <select
-                  className="base-select"
-                  value={property}
-                  onChange={(e) => setProperty(e.target.value)}
-                >
-                  {property && !availableProperties.some((p) => p.key === property) && property !== 'status' && (
-                    <option value={property}>{property}</option>
-                  )}
-                  <option value="status">status</option>
-                  {availableProperties
-                    .filter((p) => p.key !== 'status' && !p.key.startsWith('file.'))
-                    .map((p) => (
-                      <option key={p.key} value={p.key}>
-                        {p.label} ({p.key})
-                      </option>
-                    ))}
-                </select>
-              </div>
+      {/* LEFT COLUMN: Board Structure (Columns + Swimlanes) */}
+      <div className="base-board-config-column base-board-config-col base-board-config-left">
+        {/* Section 1: Columns */}
+        <section className="board-config-section">
+          <div className="board-config-section-header">
+            <span className="board-config-section-icon">
+              <Columns3 size={14} />
+            </span>
+            <h4 className="board-config-section-title">
+              {t('board.sectionColumns', 'Columns')}
+            </h4>
+          </div>
 
-              {/* 2. Column Values List */}
-              <div className="base-config-field-group">
-                <label className="base-config-label">
-                  {t('base.boardColumns', 'Board-Spalten')}:
-                </label>
-
-                <div className="base-board-columns-list scroller">
-                  {columns.map((col, idx) => (
-                    <ColumnConfigRow
-                      key={col.id}
-                      col={col}
-                      idx={idx}
-                      total={columns.length}
-                      onMove={handleMoveColumn}
-                      onRename={handleRenameColumn}
-                      onDelete={handleDeleteColumn}
-                      deleteTitle={t('base.deleteColumn', 'Spalte entfernen')}
-                    />
+          <div className="board-config-inline-row">
+            {/* Group By Property */}
+            <div className="base-config-field-group board-config-field-grow">
+              <label className="base-config-label">
+                {t('base.groupByProperty', 'Gruppieren nach')}
+              </label>
+              <select
+                className="base-select"
+                value={property}
+                onChange={(e) => setProperty(e.target.value)}
+              >
+                {property && !availableProperties.some((p) => p.key === property) && property !== 'status' && (
+                  <option value={property}>{property}</option>
+                )}
+                <option value="status">status</option>
+                {availableProperties
+                  .filter((p) => p.key !== 'status' && !p.key.startsWith('file.'))
+                  .map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.label} ({p.key})
+                    </option>
                   ))}
-                </div>
+              </select>
+            </div>
 
-                {/* Add column input */}
-                <div className="base-board-add-col-input-row">
-                  <input
-                    type="text"
-                    className="base-input"
-                    placeholder={t('base.newColumnPlaceholder', 'Spaltenname...')}
-                    value={newColName}
-                    onChange={(e) => setNewColName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddColumn();
-                      }
-                    }}
+            {/* Column card limit */}
+            <div className="base-config-field-group board-config-field-limit">
+              <label className="base-config-label">
+                {t('base.columnLimit', 'Karten-Limit pro Spalte')}
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={200}
+                className="base-input limit-input"
+                value={columnLimit}
+                onChange={(e) => setColumnLimit(Number(e.target.value) || 10)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSubmit();
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Column Values List */}
+          <div className="base-config-field-group board-config-field-last">
+            <label className="base-config-label">
+              {t('base.boardColumns', 'Board-Spalten')}
+            </label>
+
+            <div className="base-board-columns-list scroller">
+              {columns.map((col, idx) => (
+                <ColumnConfigRow
+                  key={col.id}
+                  col={col}
+                  idx={idx}
+                  total={columns.length}
+                  onMove={handleMoveColumn}
+                  onRename={handleRenameColumn}
+                  onDelete={handleDeleteColumn}
+                  deleteTitle={t('base.deleteColumn', 'Spalte entfernen')}
+                />
+              ))}
+            </div>
+
+            {/* Add column input */}
+            <div className="base-board-add-col-input-row">
+              <input
+                type="text"
+                className="base-input"
+                placeholder={t('base.newColumnPlaceholder', 'Spaltenname...')}
+                value={newColName}
+                onChange={(e) => setNewColName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddColumn();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="base-btn secondary-btn board-config-add-btn"
+                onClick={() => handleAddColumn()}
+                disabled={!newColName.trim()}
+              >
+                <Plus size={14} />
+                <span>{t('base.addColumn', 'Spalte hinzufügen')}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 2: Swimlanes */}
+        <section className="board-config-section">
+          <div className="board-config-section-header">
+            <span className="board-config-section-icon">
+              <Rows3 size={14} />
+            </span>
+            <h4 className="board-config-section-title">
+              {t('board.sectionSwimlanes', 'Swimlanes')}
+            </h4>
+          </div>
+
+          <div className={`base-config-field-group ${!swimlaneProperty ? '' : ''}`}>
+            <label className="base-config-label" htmlFor="board-swimlane-by-select">
+              {t('base.swimlaneBy', 'Swimlanes nach')}
+            </label>
+            <select
+              id="board-swimlane-by-select"
+              className="base-select swimlane-property-select"
+              value={swimlaneProperty}
+              onChange={(e) => handleSwimlanePropertyChange(e.target.value)}
+            >
+              <option value="">{t('base.noSwimlanes', 'Keine Swimlanes (Deaktiviert)')}</option>
+              {swimlaneProperty &&
+                !availableProperties.some((p) => p.key === swimlaneProperty) && (
+                  <option value={swimlaneProperty}>{swimlaneProperty}</option>
+                )}
+              {availableProperties
+                .filter((p) => !p.key.startsWith('file.'))
+                .map((p) => (
+                  <option key={p.key} value={p.key}>
+                    {p.label} ({p.key})
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          {!swimlaneProperty ? (
+            <div className="base-board-swimlane-hint">
+              {t(
+                'base.swimlaneHint',
+                'Wähle eine Eigenschaft (z. B. Priorität oder Projekt), um das Board horizontal in Swimlanes zu unterteilen.'
+              )}
+            </div>
+          ) : (
+            <div className="base-config-field-group board-config-field-last">
+              <label className="base-config-label">
+                {t('base.swimlanes', 'Swimlanes')}
+              </label>
+
+              <div className="base-board-columns-list base-board-swimlanes-list scroller">
+                {swimlanes.map((lane, idx) => (
+                  <SwimlaneConfigRow
+                    key={lane.id}
+                    lane={lane}
+                    idx={idx}
+                    total={swimlanes.length}
+                    onMove={handleMoveSwimlane}
+                    onRename={handleRenameSwimlane}
+                    onDelete={handleDeleteSwimlane}
+                    deleteTitle={t('base.removeSwimlane', 'Swimlane entfernen')}
+                    placeholder={t('base.swimlaneNamePlaceholder', 'Swimlane-Name...')}
                   />
-                  <button
-                    type="button"
-                    className="base-btn secondary-btn"
-                    onClick={() => handleAddColumn()}
-                    disabled={!newColName.trim()}
-                  >
-                    <Plus size={14} />
-                    <span>{t('base.addColumn', 'Spalte hinzufügen')}</span>
-                  </button>
-                </div>
+                ))}
               </div>
 
-              {/* 3. Column card limit */}
-              <div className="base-config-field-group">
-                <label className="base-config-label">
-                  {t('base.columnLimit', 'Karten-Limit pro Spalte')}:
-                </label>
+              {/* Add swimlane input */}
+              <div className="base-board-add-col-input-row base-board-add-swimlane-input-row">
                 <input
-                  type="number"
-                  min={1}
-                  max={200}
-                  className="base-input limit-input"
-                  value={columnLimit}
-                  onChange={(e) => setColumnLimit(Number(e.target.value) || 10)}
+                  type="text"
+                  className="base-input new-swimlane-input"
+                  placeholder={t('base.swimlaneNamePlaceholder', 'Swimlane-Name...')}
+                  value={newSwimlaneName}
+                  onChange={(e) => setNewSwimlaneName(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      handleSubmit();
+                      handleAddSwimlane();
                     }
                   }}
                 />
-              </div>
-
-              {/* 4. Card Width Mode */}
-              <div className="base-config-field-group base-board-card-width-section">
-                <label className="base-config-label">
-                  {t('board.cardWidth', 'Kartenbreite')}:
-                </label>
-                <div className="base-board-width-segmented" role="radiogroup" aria-label={t('board.cardWidth', 'Kartenbreite')}>
-                  {(
-                    [
-                      { value: 'compact', label: t('board.cardWidthCompact', 'Kompakt') },
-                      { value: 'standard', label: t('board.cardWidthStandard', 'Standard') },
-                      { value: 'wide', label: t('board.cardWidthWide', 'Breit') },
-                      { value: 'dynamic', label: t('board.cardWidthDynamic', 'Dynamisch') },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={cardWidth === opt.value}
-                      data-card-width-option={opt.value}
-                      className={`base-board-width-btn ${cardWidth === opt.value ? 'is-active' : ''}`}
-                      onClick={() => {
-                        setCardWidth(opt.value);
-                        setCardWidthDirty(true);
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* 5. Target Folder for New Notes (+) */}
-              <div className="base-config-field-group base-board-new-note-folder-section">
-                <label className="base-config-label">
-                  {t('base.newNoteFolder', 'Zielordner für neue Notizen')}:
-                </label>
-                <SearchableSelect
-                  options={folderOptions}
-                  pinnedTopOption={{
-                    value: '',
-                    label: t('base.defaultNoteFolder', 'Standard (Ordnerfilter / Base-Ordner)'),
-                  }}
-                  value={newNoteFolder}
-                  onChange={(val) => {
-                    setNewNoteFolder(val);
-                    setNewNoteConfigDirty(true);
-                  }}
-                  placeholder={t('base.defaultNoteFolder', 'Standard (Ordnerfilter / Base-Ordner)')}
-                  allowCustomValue={true}
-                  inputClassName="base-input"
-                  ariaLabel={t('base.newNoteFolder', 'Zielordner für neue Notizen')}
-                />
-              </div>
-
-              {/* 6. Template for New Notes (+) */}
-              <div className="base-config-field-group base-board-new-note-template-section">
-                <label className="base-config-label">
-                  {t('base.newNoteTemplate', 'Template für neue Notizen')}:
-                </label>
-                <SearchableSelect
-                  options={templateNoteOptions}
-                  pinnedTopOption={{
-                    value: '',
-                    label: t('base.noTemplate', 'Kein Template / Standard'),
-                  }}
-                  value={newNoteTemplate}
-                  onChange={(val) => {
-                    setNewNoteTemplate(val);
-                    setNewNoteConfigDirty(true);
-                  }}
-                  placeholder={t('base.noTemplate', 'Kein Template / Standard')}
-                  allowCustomValue={true}
-                  inputClassName="base-input"
-                  ariaLabel={t('base.newNoteTemplate', 'Template für neue Notizen')}
-                />
+                <button
+                  type="button"
+                  className="base-btn secondary-btn board-config-add-btn add-swimlane-btn"
+                  onClick={() => handleAddSwimlane()}
+                  disabled={!newSwimlaneName.trim()}
+                >
+                  <span>{t('base.addSwimlane', '+ Swimlane hinzufügen')}</span>
+                </button>
               </div>
             </div>
+          )}
+        </section>
+      </div>
 
-            {/* RIGHT COLUMN: Horizontal Swimlanes */}
-            <div className="base-board-config-column base-board-config-col base-board-config-right">
-              <div className="base-config-field-group">
-                <label className="base-config-label" htmlFor="board-swimlane-by-select">
-                  {t('base.swimlaneBy', 'Swimlanes nach:')}{' '}
-                </label>
-                <select
-                  id="board-swimlane-by-select"
-                  className="base-select swimlane-property-select"
-                  value={swimlaneProperty}
-                  onChange={(e) => handleSwimlanePropertyChange(e.target.value)}
+      {/* RIGHT COLUMN: Cards & New Note Defaults */}
+      <div className="base-board-config-column base-board-config-col base-board-config-right">
+        {/* Section 3: Cards (Width + Properties) */}
+        <section className="board-config-section" ref={cardPropsSectionRef}>
+          <div className="board-config-section-header">
+            <span className="board-config-section-icon">
+              <LayoutGrid size={14} />
+            </span>
+            <h4 className="board-config-section-title">
+              {t('board.sectionCards', 'Cards')}
+            </h4>
+          </div>
+
+          {/* Card Width Mode */}
+          <div className="base-config-field-group base-board-card-width-section">
+            <label className="base-config-label">
+              {t('board.cardWidth', 'Kartenbreite')}
+            </label>
+            <div className="base-board-width-segmented" role="radiogroup" aria-label={t('board.cardWidth', 'Kartenbreite')}>
+              {(
+                [
+                  { value: 'compact', label: t('board.cardWidthCompact', 'Kompakt') },
+                  { value: 'standard', label: t('board.cardWidthStandard', 'Standard') },
+                  { value: 'wide', label: t('board.cardWidthWide', 'Breit') },
+                  { value: 'dynamic', label: t('board.cardWidthDynamic', 'Dynamisch') },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={cardWidth === opt.value}
+                  data-card-width-option={opt.value}
+                  className={`base-board-width-btn ${cardWidth === opt.value ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setCardWidth(opt.value);
+                    setCardWidthDirty(true);
+                  }}
                 >
-                  <option value="">{t('base.noSwimlanes', 'Keine Swimlanes (Deaktiviert)')}</option>
-                  {swimlaneProperty &&
-                    !availableProperties.some((p) => p.key === swimlaneProperty) && (
-                      <option value={swimlaneProperty}>{swimlaneProperty}</option>
-                    )}
-                  {availableProperties
-                    .filter((p) => !p.key.startsWith('file.'))
-                    .map((p) => (
-                      <option key={p.key} value={p.key}>
-                        {p.label} ({p.key})
-                      </option>
-                    ))}
-                </select>
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Card Content / Properties Configuration */}
+          <div className="base-config-field-group base-board-card-properties-section board-config-field-last">
+            <label className="base-config-label">
+              {t('base.cardProperties', 'Karten-Inhalte')}
+            </label>
+            <p className="base-modal-hint base-card-props-hint">
+              {t(
+                'base.cardPropertiesHint',
+                'Wähle und sortiere die Eigenschaften, die auf den Karten angezeigt werden sollen:'
+              )}
+            </p>
+
+            <div className="base-columns-checklist base-board-card-props-list scroller">
+              {/* Fixed Top Zone: file.name */}
+              <div
+                className="base-column-item base-card-prop-config-item visible is-fixed-zone"
+                data-prop-key="file.name"
+              >
+                <div className="base-column-left">
+                  <span className="base-col-drag-spacer">
+                    <Lock size={12} />
+                  </span>
+                  <span className="base-col-name">
+                    {displayNames['file.name'] || 'file.name'}
+                  </span>
+                </div>
+                <div className="base-card-prop-config-right">
+                  <span className="base-card-zone-badge">
+                    {t('board.fixedTopZone', 'Fixiert (Oben)')}
+                  </span>
+                </div>
               </div>
 
-              {!swimlaneProperty ? (
-                <div className="base-board-swimlane-hint">
-                  {t(
-                    'base.swimlaneHint',
-                    'Wähle eine Eigenschaft (z. B. Priorität oder Projekt), um das Board horizontal in Swimlanes zu unterteilen.'
-                  )}
-                </div>
-              ) : (
-                <div className="base-config-field-group">
-                  <label className="base-config-label">
-                    {t('base.swimlanes', 'Swimlanes')}:
-                  </label>
+              {/* Configurable Middle Zone: ordered fields */}
+              {allMiddlePropertyItems.map((prop) => {
+                const isOrderable = prop.isVisible;
+                const selectedIdx = isOrderable ? middleFieldsOrder.indexOf(prop.key) : -1;
 
-                  <div className="base-board-columns-list base-board-swimlanes-list scroller">
-                    {swimlanes.map((lane, idx) => (
-                      <SwimlaneConfigRow
-                        key={lane.id}
-                        lane={lane}
-                        idx={idx}
-                        total={swimlanes.length}
-                        onMove={handleMoveSwimlane}
-                        onRename={handleRenameSwimlane}
-                        onDelete={handleDeleteSwimlane}
-                        deleteTitle={t('base.removeSwimlane', 'Swimlane entfernen')}
-                        placeholder={t('base.swimlaneNamePlaceholder', 'Swimlane-Name...')}
-                      />
-                    ))}
-                  </div>
-
-                  {/* Add swimlane input */}
-                  <div className="base-board-add-col-input-row base-board-add-swimlane-input-row">
-                    <input
-                      type="text"
-                      className="base-input new-swimlane-input"
-                      placeholder={t('base.swimlaneNamePlaceholder', 'Swimlane-Name...')}
-                      value={newSwimlaneName}
-                      onChange={(e) => setNewSwimlaneName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddSwimlane();
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="base-btn secondary-btn add-swimlane-btn"
-                      onClick={() => handleAddSwimlane()}
-                      disabled={!newSwimlaneName.trim()}
-                    >
-                      <span>{t('base.addSwimlane', '+ Swimlane hinzufügen')}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Card Content / Properties Configuration Section */}
-              <div
-                ref={cardPropsSectionRef}
-                className="base-config-field-group base-board-card-properties-section"
-              >
-                <label className="base-config-label">
-                  {t('base.cardProperties', 'Karten-Inhalte')}:
-                </label>
-                <p className="base-modal-hint base-card-props-hint">
-                  {t(
-                    'base.cardPropertiesHint',
-                    'Wähle und sortiere die Eigenschaften, die auf den Karten angezeigt werden sollen:'
-                  )}
-                </p>
-
-                <div className="base-columns-checklist base-board-card-props-list scroller">
-                  {/* Fixed Top Zone: file.name */}
+                return (
                   <div
-                    className="base-column-item base-card-prop-config-item visible is-fixed-zone"
-                    data-prop-key="file.name"
+                    key={prop.key}
+                    className={`base-column-item base-card-prop-config-item ${
+                      prop.isVisible ? 'visible' : ''
+                    } ${draggedCardPropIndex === selectedIdx && isOrderable ? 'dragging' : ''}`}
+                    data-prop-key={prop.key}
+                    draggable={isOrderable}
+                    onDragStart={() => isOrderable && handleDragStartCardProperty(selectedIdx)}
+                    onDragOver={(e) => isOrderable && handleDragOverCardProperty(e, selectedIdx)}
+                    onDragEnd={handleDragEndCardProperty}
                   >
                     <div className="base-column-left">
-                      <span className="base-col-drag-spacer">
-                        <Lock size={12} />
-                      </span>
-                      <span className="base-col-name">
-                        {displayNames['file.name'] || 'file.name'}
-                      </span>
-                    </div>
-                    <div className="base-card-prop-config-right">
-                      <span className="base-card-zone-badge">
-                        {t('board.fixedTopZone', 'Fixiert (Oben)')}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Configurable Middle Zone: ordered fields */}
-                  {allMiddlePropertyItems.map((prop) => {
-                    const isOrderable = prop.isVisible;
-                    const selectedIdx = isOrderable ? middleFieldsOrder.indexOf(prop.key) : -1;
-
-                    return (
-                      <div
-                        key={prop.key}
-                        className={`base-column-item base-card-prop-config-item ${
-                          prop.isVisible ? 'visible' : ''
-                        } ${draggedCardPropIndex === selectedIdx && isOrderable ? 'dragging' : ''}`}
-                        data-prop-key={prop.key}
-                        draggable={isOrderable}
-                        onDragStart={() => isOrderable && handleDragStartCardProperty(selectedIdx)}
-                        onDragOver={(e) => isOrderable && handleDragOverCardProperty(e, selectedIdx)}
-                        onDragEnd={handleDragEndCardProperty}
-                      >
-                        <div className="base-column-left">
-                          {isOrderable ? (
-                            <span className="base-col-drag-handle" title="Ziehen zum Neuanordnen">
-                              <GripVertical size={14} />
-                            </span>
-                          ) : (
-                            <span className="base-col-drag-spacer" />
-                          )}
-                          <button
-                            type="button"
-                            className="base-checkbox-toggle card-prop-checkbox"
-                            data-prop-key={prop.key}
-                            aria-checked={prop.isVisible}
-                            role="checkbox"
-                            onClick={() => handleToggleCardProperty(prop.key)}
-                            title={
-                              prop.isVisible
-                                ? 'Eigenschaft auf Karte ausblenden'
-                                : 'Eigenschaft auf Karte anzeigen'
-                            }
-                          >
-                            {prop.isVisible ? (
-                              <CheckSquare size={16} className="checked-icon" />
-                            ) : (
-                              <Square size={16} className="unchecked-icon" />
-                            )}
-                          </button>
-                          <span
-                            className="base-col-name"
-                            onClick={() => handleToggleCardProperty(prop.key)}
-                            style={{ cursor: 'pointer' }}
-                          >
-                            {prop.label}
-                          </span>
-                        </div>
-
-                        <div className="base-card-prop-config-right">
-                          {prop.key !== prop.label && !prop.label.includes(`(${prop.key})`) && (
-                            <span className="base-col-raw-key">({prop.key})</span>
-                          )}
-                          {isOrderable && (
-                            <div className="reorder-buttons card-prop-reorder-buttons">
-                              <button
-                                type="button"
-                                className="col-move-btn card-prop-move-up"
-                                disabled={selectedIdx <= 0}
-                                onClick={() => handleMoveCardProperty(selectedIdx, 'up')}
-                                title="Nach oben"
-                              >
-                                <ArrowUp size={12} />
-                              </button>
-                              <button
-                                type="button"
-                                className="col-move-btn card-prop-move-down"
-                                disabled={selectedIdx >= middleFieldsOrder.length - 1}
-                                onClick={() => handleMoveCardProperty(selectedIdx, 'down')}
-                                title="Nach unten"
-                              >
-                                <ArrowDown size={12} />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  {/* Anchored Bottom Zone: tags */}
-                  <div
-                    className={`base-column-item base-card-prop-config-item is-bottom-zone ${
-                      showTagsBottom ? 'visible' : ''
-                    }`}
-                    data-prop-key="tags"
-                  >
-                    <div className="base-column-left">
-                      <span className="base-col-drag-spacer" />
+                      {isOrderable ? (
+                        <span className="base-col-drag-handle" title="Ziehen zum Neuanordnen">
+                          <GripVertical size={14} />
+                        </span>
+                      ) : (
+                        <span className="base-col-drag-spacer" />
+                      )}
                       <button
                         type="button"
                         className="base-checkbox-toggle card-prop-checkbox"
-                        data-prop-key="tags"
-                        aria-checked={showTagsBottom}
+                        data-prop-key={prop.key}
+                        aria-checked={prop.isVisible}
                         role="checkbox"
-                        onClick={() => handleToggleCardProperty('tags')}
+                        onClick={() => handleToggleCardProperty(prop.key)}
                         title={
-                          showTagsBottom
+                          prop.isVisible
                             ? 'Eigenschaft auf Karte ausblenden'
                             : 'Eigenschaft auf Karte anzeigen'
                         }
                       >
-                        {showTagsBottom ? (
+                        {prop.isVisible ? (
                           <CheckSquare size={16} className="checked-icon" />
                         ) : (
                           <Square size={16} className="unchecked-icon" />
@@ -1006,22 +943,149 @@ export const BaseBoardConfigModal: React.FC<BaseBoardConfigModalProps> = ({
                       </button>
                       <span
                         className="base-col-name"
-                        onClick={() => handleToggleCardProperty('tags')}
+                        onClick={() => handleToggleCardProperty(prop.key)}
                         style={{ cursor: 'pointer' }}
                       >
-                        {displayNames['tags'] || 'Tags (tags)'}
+                        {prop.label}
                       </span>
                     </div>
+
                     <div className="base-card-prop-config-right">
-                      <span className="base-card-zone-badge">
-                        {t('board.anchoredBottomZone', 'Unten')}
-                      </span>
+                      {prop.key !== prop.label && !prop.label.includes(`(${prop.key})`) && (
+                        <span className="base-col-raw-key">({prop.key})</span>
+                      )}
+                      {isOrderable && (
+                        <div className="reorder-buttons card-prop-reorder-buttons">
+                          <button
+                            type="button"
+                            className="col-move-btn card-prop-move-up"
+                            disabled={selectedIdx <= 0}
+                            onClick={() => handleMoveCardProperty(selectedIdx, 'up')}
+                            title="Nach oben"
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="col-move-btn card-prop-move-down"
+                            disabled={selectedIdx >= middleFieldsOrder.length - 1}
+                            onClick={() => handleMoveCardProperty(selectedIdx, 'down')}
+                            title="Nach unten"
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
+                );
+              })}
+
+              {/* Anchored Bottom Zone: tags */}
+              <div
+                className={`base-column-item base-card-prop-config-item is-bottom-zone ${
+                  showTagsBottom ? 'visible' : ''
+                }`}
+                data-prop-key="tags"
+              >
+                <div className="base-column-left">
+                  <span className="base-col-drag-spacer" />
+                  <button
+                    type="button"
+                    className="base-checkbox-toggle card-prop-checkbox"
+                    data-prop-key="tags"
+                    aria-checked={showTagsBottom}
+                    role="checkbox"
+                    onClick={() => handleToggleCardProperty('tags')}
+                    title={
+                      showTagsBottom
+                        ? 'Eigenschaft auf Karte ausblenden'
+                        : 'Eigenschaft auf Karte anzeigen'
+                    }
+                  >
+                    {showTagsBottom ? (
+                      <CheckSquare size={16} className="checked-icon" />
+                    ) : (
+                      <Square size={16} className="unchecked-icon" />
+                    )}
+                  </button>
+                  <span
+                    className="base-col-name"
+                    onClick={() => handleToggleCardProperty('tags')}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    {displayNames['tags'] || 'Tags (tags)'}
+                  </span>
+                </div>
+                <div className="base-card-prop-config-right">
+                  <span className="base-card-zone-badge">
+                    {t('board.anchoredBottomZone', 'Unten')}
+                  </span>
                 </div>
               </div>
             </div>
-        </div>
+          </div>
+        </section>
+
+        {/* Section 4: New Notes (+) */}
+        <section className="board-config-section">
+          <div className="board-config-section-header">
+            <span className="board-config-section-icon">
+              <FilePlus2 size={14} />
+            </span>
+            <h4 className="board-config-section-title">
+              {t('board.sectionNewNotes', 'New Notes (+)')}
+            </h4>
+          </div>
+
+          {/* Target Folder for New Notes (+) */}
+          <div className="base-config-field-group base-board-new-note-folder-section">
+            <label className="base-config-label">
+              {t('base.newNoteFolder', 'Zielordner für neue Notizen')}
+            </label>
+            <SearchableSelect
+              options={folderOptions}
+              pinnedTopOption={{
+                value: '',
+                label: t('base.defaultNoteFolder', 'Standard (Ordnerfilter / Base-Ordner)'),
+              }}
+              value={newNoteFolder}
+              onChange={(val) => {
+                setNewNoteFolder(val);
+                setNewNoteConfigDirty(true);
+              }}
+              placeholder={t('base.defaultNoteFolder', 'Standard (Ordnerfilter / Base-Ordner)')}
+              allowCustomValue={true}
+              inputClassName="base-input"
+              ariaLabel={t('base.newNoteFolder', 'Zielordner für neue Notizen')}
+            />
+          </div>
+
+          {/* Template for New Notes (+) */}
+          <div className="base-config-field-group base-board-new-note-template-section board-config-field-last">
+            <label className="base-config-label">
+              {t('base.newNoteTemplate', 'Template für neue Notizen')}
+            </label>
+            <SearchableSelect
+              options={templateNoteOptions}
+              pinnedTopOption={{
+                value: '',
+                label: t('base.noTemplate', 'Kein Template / Standard'),
+              }}
+              value={newNoteTemplate}
+              onChange={(val) => {
+                setNewNoteTemplate(val);
+                setNewNoteConfigDirty(true);
+              }}
+              placeholder={t('base.noTemplate', 'Kein Template / Standard')}
+              allowCustomValue={true}
+              inputClassName="base-input"
+              ariaLabel={t('base.newNoteTemplate', 'Template für neue Notizen')}
+            />
+          </div>
+        </section>
+      </div>
+    </div>
   );
 
   const configFooterButtons = (

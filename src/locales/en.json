@@ -979,7 +979,11 @@
     "cardWidthWide": "Wide",
     "cardWidthDynamic": "Dynamic",
     "fixedTopZone": "Fixed (Top)",
-    "anchoredBottomZone": "Bottom"
+    "anchoredBottomZone": "Bottom",
+    "sectionColumns": "Columns",
+    "sectionSwimlanes": "Swimlanes",
+    "sectionCards": "Cards",
+    "sectionNewNotes": "New Notes (+)"
   },
   "error": {
     "resetView": "Reset View & Reload"
