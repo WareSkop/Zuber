@@ -2,10 +2,11 @@ import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { createPortal } from 'react-dom';
 import {
   Calendar,
-  Check,
-  FileText,
+  ChevronDown,
+  ChevronUp,
+  GripVertical,
   Link2,
-  Palette,
+  PanelLeft,
   Plus,
   Trash2,
   Undo2,
@@ -26,7 +27,6 @@ import {
   createDefaultTargetResolver,
   DEFAULT_GANTT_LINK_OFFSET,
   diffDays,
-  durationDays,
   formatCalendarDate,
   getReachableDescendants,
   parseCalendarDate,
@@ -36,6 +36,7 @@ import {
 import { isDoneStatus } from '../../base/ganttStatusSync';
 import { useTranslation } from '../../i18n';
 import { api } from '../../api';
+import { useIsMobile } from '../BottomSheet';
 import { GanttTaskModal, type GanttTaskModalSavePayload } from './GanttTaskModal';
 
 export interface BaseGanttViewProps {
@@ -84,19 +85,6 @@ interface ScheduledGanttItem {
   cardColor: BoardCardColor;
   colorClass: string;
 }
-
-const GANTT_BAR_COLOR_OPTIONS: {
-  value: BoardCardColor;
-  labelKey: string;
-  fallback: string;
-}[] = [
-  { value: 'default', labelKey: 'board.colorDefault', fallback: 'Gray (Default)' },
-  { value: 'red', labelKey: 'board.colorRed', fallback: 'Red' },
-  { value: 'green', labelKey: 'board.colorGreen', fallback: 'Green' },
-  { value: 'yellow', labelKey: 'board.colorYellow', fallback: 'Yellow' },
-  { value: 'blue', labelKey: 'board.colorBlue', fallback: 'Blue' },
-  { value: 'orange', labelKey: 'board.colorOrange', fallback: 'Orange' },
-];
 
 interface LinkPopoverState {
   successorPath: string;
@@ -163,20 +151,19 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
   readOnly = false,
 }) => {
   const { t, language } = useTranslation();
+  const isMobile = useIsMobile();
 
   const [zoom, setZoom] = useState<GanttZoomLevel>(view.gantt?.zoom || 'day');
+  const [rowOrder, setRowOrder] = useState<string[]>(() => view.gantt?.rowOrder || []);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
+  const [draggingRowPath, setDraggingRowPath] = useState<string | null>(null);
+  const [dragOverRowPath, setDragOverRowPath] = useState<string | null>(null);
   const [cascadeEnabled, setCascadeEnabled] = useState<boolean>(false);
   const [overrides, setOverrides] = useState<Record<string, GanttNoteOverride>>({});
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const [selectedTaskPath, setSelectedTaskPath] = useState<string | null>(null);
   const [modalRecordPath, setModalRecordPath] = useState<string | null>(null);
   const [linkPopover, setLinkPopover] = useState<LinkPopoverState | null>(null);
-  const [barContextMenu, setBarContextMenu] = useState<{
-    path: string;
-    x: number;
-    y: number;
-  } | null>(null);
-  const barContextMenuRef = useRef<HTMLDivElement>(null);
   const [insertMenu, setInsertMenu] = useState<{
     x: number;
     y: number;
@@ -211,6 +198,12 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
     }
   }, [view.gantt?.zoom]);
 
+  useEffect(() => {
+    if (Array.isArray(view.gantt?.rowOrder)) {
+      setRowOrder(view.gantt.rowOrder);
+    }
+  }, [view.gantt?.rowOrder]);
+
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -225,28 +218,6 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
-
-  // Close bar context menu on outside click or Escape
-  useEffect(() => {
-    if (!barContextMenu) return;
-    const handleMouseDown = (e: MouseEvent) => {
-      if (barContextMenuRef.current && !barContextMenuRef.current.contains(e.target as Node)) {
-        setBarContextMenu(null);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        setBarContextMenu(null);
-      }
-    };
-    document.addEventListener('mousedown', handleMouseDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleMouseDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [barContextMenu]);
 
   // Close insertable elements menu on outside click or Escape
   useEffect(() => {
@@ -365,12 +336,23 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
       }
     }
 
+    // Sort scheduled items by persisted rowOrder (unlisted items stay at the end in query order)
+    if (rowOrder.length > 0) {
+      const orderIndex = new Map<string, number>();
+      rowOrder.forEach((p, idx) => orderIndex.set(p, idx));
+      scheduled.sort((a, b) => {
+        const ia = orderIndex.has(a.path) ? orderIndex.get(a.path)! : Number.MAX_SAFE_INTEGER;
+        const ib = orderIndex.has(b.path) ? orderIndex.get(b.path)! : Number.MAX_SAFE_INTEGER;
+        return ia - ib;
+      });
+    }
+
     return {
       scheduledItems: scheduled,
       unscheduledRecords: unscheduled,
       allGanttTasks: tasks,
     };
-  }, [allRecords, getEffectiveFields, dragPreview]);
+  }, [allRecords, getEffectiveFields, dragPreview, rowOrder]);
 
   const resolver = useMemo(() => createDefaultTargetResolver(allGanttTasks), [allGanttTasks]);
 
@@ -653,13 +635,65 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [readOnly, undoStack.length, handleUndo]);
 
-  // Change bar color (shared `cardColor` frontmatter field with Kanban board)
-  const handleChangeBarColor = async (notePath: string, color: BoardCardColor) => {
-    if (readOnly) return;
-    pushUndoSnapshot([notePath]);
-    const nextVal = color === 'default' ? null : color;
-    await persistPatches([{ path: notePath, cardColor: nextVal }]);
-  };
+  // Persist vertical row order in view.gantt.rowOrder
+  const commitRowOrder = useCallback(
+    (nextOrder: string[]) => {
+      setRowOrder(nextOrder);
+      if (onUpdateConfig) {
+        onUpdateConfig({
+          ...view,
+          gantt: {
+            ...(view.gantt || {}),
+            rowOrder: nextOrder,
+          },
+        });
+      }
+    },
+    [onUpdateConfig, view]
+  );
+
+  const handleMoveRow = useCallback(
+    (sourcePath: string, targetPath: string) => {
+      if (readOnly || sourcePath === targetPath) return;
+      const currentOrder = scheduledItems.map((i) => i.path);
+      const fromIdx = currentOrder.indexOf(sourcePath);
+      const toIdx = currentOrder.indexOf(targetPath);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const next = [...currentOrder];
+      const [movedItem] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, movedItem);
+      commitRowOrder(next);
+    },
+    [readOnly, scheduledItems, commitRowOrder]
+  );
+
+  const handleStepRowOrder = useCallback(
+    (notePath: string, delta: -1 | 1) => {
+      if (readOnly) return;
+      const currentOrder = scheduledItems.map((i) => i.path);
+      const idx = currentOrder.indexOf(notePath);
+      const nextIdx = idx + delta;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= currentOrder.length) return;
+      const next = [...currentOrder];
+      const [movedItem] = next.splice(idx, 1);
+      next.splice(nextIdx, 0, movedItem);
+      commitRowOrder(next);
+    },
+    [readOnly, scheduledItems, commitRowOrder]
+  );
+
+  // Remove a task from the Gantt chart (clears start & due; note itself is preserved and moves to unscheduled)
+  const handleRemoveFromGantt = useCallback(
+    async (notePath: string) => {
+      if (readOnly) return;
+      pushUndoSnapshot([notePath]);
+      if (selectedTaskPath === notePath) {
+        setSelectedTaskPath(null);
+      }
+      await persistPatches([{ path: notePath, start: null, due: null }]);
+    },
+    [readOnly, pushUndoSnapshot, selectedTaskPath, persistPatches]
+  );
 
   // Schedule an unscheduled note (start = targetDate or today, due = start + 1 day) and open modal
   const handleScheduleUnscheduled = async (rec: BaseRecord, startDate?: string) => {
@@ -673,7 +707,6 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
 
   const handleOpenInsertMenuAt = (x: number, y: number, targetDate?: string) => {
     if (readOnly) return;
-    setBarContextMenu(null);
     setLinkPopover(null);
     setInsertMenu({
       x,
@@ -703,14 +736,50 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
     handleOpenInsertMenuAt(e.clientX, e.clientY, clickedDate);
   };
 
-  // Handle Bar Drag or Edge Resize
+  // Handle Bar Drag or Edge Resize (with clean Touch Active-Lock to prevent accidental scrolling)
   const startBarInteraction = (
     e: React.PointerEvent,
     item: ScheduledGanttItem,
     mode: 'move' | 'resize-left' | 'resize-right'
   ) => {
-    if (readOnly || e.button !== 0) return;
+    if (readOnly || (e.pointerType === 'mouse' && e.button !== 0)) return;
     e.stopPropagation();
+
+    const isTouch = e.pointerType === 'touch';
+    const wasAlreadySelected = selectedTaskPath === item.path;
+
+    // On touch: first tap on an inactive bar activates it without hijacking scroll.
+    // Once active (is-selected), CSS `touch-action: none` + pointer capture locks drag exclusively to the bar!
+    if (isTouch && mode === 'move' && !wasAlreadySelected) {
+      const tapStartX = e.clientX;
+      const tapStartY = e.clientY;
+      const handleInitialTouchUp = (upEv: PointerEvent) => {
+        window.removeEventListener('pointerup', handleInitialTouchUp);
+        window.removeEventListener('pointercancel', handleInitialTouchCancel);
+        if (Math.hypot(upEv.clientX - tapStartX, upEv.clientY - tapStartY) < 10) {
+          setSelectedTaskPath(item.path);
+        }
+      };
+      const handleInitialTouchCancel = () => {
+        window.removeEventListener('pointerup', handleInitialTouchUp);
+        window.removeEventListener('pointercancel', handleInitialTouchCancel);
+      };
+      window.addEventListener('pointerup', handleInitialTouchUp);
+      window.addEventListener('pointercancel', handleInitialTouchCancel);
+      return;
+    }
+
+    if (isTouch) {
+      e.preventDefault();
+    }
+
+    const captureTarget = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    try {
+      captureTarget.setPointerCapture(pointerId);
+    } catch {
+      // Ignore in jsdom / unsupported environments
+    }
 
     const startClientX = e.clientX;
     const origStart = item.start;
@@ -723,8 +792,11 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
     setSelectedTaskPath(item.path);
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
+      if (isTouch) {
+        moveEvent.preventDefault();
+      }
       const dx = moveEvent.clientX - startClientX;
-      if (!moved && Math.abs(dx) < 5) return;
+      if (!moved && Math.abs(dx) < (isTouch ? 6 : 5)) return;
       moved = true;
       setDraggingBarPath(item.path);
 
@@ -757,14 +829,28 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
       setDragPreview(previewMap);
     };
 
-    const handlePointerUp = async () => {
+    const cleanupListeners = () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
+      try {
+        captureTarget.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore
+      }
       setDraggingBarPath(null);
       setDragPreview(null);
+    };
+
+    const handlePointerCancel = () => {
+      cleanupListeners();
+    };
+
+    const handlePointerUp = async () => {
+      cleanupListeners();
 
       if (!moved) {
-        // Simple click/tap without drag -> open detail modal/BottomSheet
+        // Click (desktop) or second tap on active bar (touch) -> open unified detail modal/BottomSheet
         if (mode === 'move') {
           setModalRecordPath(item.path);
         }
@@ -801,6 +887,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
   };
 
   // Helper to get bar geometry in timeline canvas coordinates
@@ -816,16 +903,24 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
     [rangeStartInt, dayWidth]
   );
 
-  // Start dragging a dependency link from an anchor handle
+  // Start dragging a dependency link from an anchor handle (locked via pointer capture for smooth Touch)
   const startLinkDrag = (
     e: React.PointerEvent,
     sourceItem: ScheduledGanttItem,
     sourceRowIndex: number,
     sourceAnchor: 'start' | 'end'
   ) => {
-    if (readOnly || e.button !== 0) return;
+    if (readOnly || (e.pointerType === 'mouse' && e.button !== 0)) return;
     e.stopPropagation();
     e.preventDefault();
+
+    const captureTarget = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
+    try {
+      captureTarget.setPointerCapture(pointerId);
+    } catch {
+      // Ignore
+    }
 
     const canvasRect = timelineCanvasRef.current?.getBoundingClientRect();
     if (!canvasRect) return;
@@ -845,6 +940,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
     });
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
+      moveEvent.preventDefault();
       const rect = timelineCanvasRef.current?.getBoundingClientRect();
       if (!rect) return;
       const cx = moveEvent.clientX - rect.left;
@@ -874,10 +970,24 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
       );
     };
 
-    const handlePointerUp = async (upEvent: PointerEvent) => {
+    const cleanupLinkListeners = () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
+      try {
+        captureTarget.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore
+      }
       setLinkDrag(null);
+    };
+
+    const handlePointerCancel = () => {
+      cleanupLinkListeners();
+    };
+
+    const handlePointerUp = async (upEvent: PointerEvent) => {
+      cleanupLinkListeners();
 
       const dropEl = document.elementFromPoint(upEvent.clientX, upEvent.clientY) as HTMLElement | null;
       const targetBarEl = dropEl?.closest('[data-gantt-path]') as HTMLElement | null;
@@ -958,10 +1068,12 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
   };
 
-  // Save handler for GanttTaskModal
+  // Save handler for GanttTaskModal (includes unified `cardColor`)
   const handleModalSave = async (payload: GanttTaskModalSavePayload) => {
+    const nextCardColor = payload.cardColor === 'default' ? null : payload.cardColor;
     const existingTasksWithLinks: GanttTaskInput[] = allGanttTasks.map((tk) =>
       tk.path === payload.path ? { ...tk, gantt_links: payload.gantt_links } : tk
     );
@@ -987,6 +1099,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
         gantt_links?: GanttLink[];
         progress?: number;
         status?: string;
+        cardColor?: string | null;
       }> = [];
 
       patchList.push({
@@ -995,6 +1108,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
         due: payload.due,
         progress: payload.progress,
         ...(payload.status !== undefined ? { status: payload.status } : {}),
+        cardColor: nextCardColor,
         gantt_links: payload.gantt_links,
       });
 
@@ -1026,6 +1140,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
           gantt_links?: GanttLink[];
           progress?: number;
           status?: string;
+          cardColor?: string | null;
         }
       >();
 
@@ -1040,6 +1155,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
         due: payload.due,
         progress: payload.progress,
         ...(payload.status !== undefined ? { status: payload.status } : {}),
+        cardColor: nextCardColor,
         gantt_links: selfPatch.gantt_links ?? payload.gantt_links,
       });
 
@@ -1171,18 +1287,52 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
       due: d < s ? s : d,
       progress: f.progress,
       status: f.status,
+      cardColor: f.cardColor,
       links: f.links,
     };
   }, [modalRecord, getEffectiveFields, todayIso]);
 
   const todayX = (todayInt - rangeStartInt) * dayWidth;
   const gridBodyHeight = Math.max(ROW_HEIGHT * 2, scheduledItems.length * ROW_HEIGHT);
+  const showSidebar = !isMobile || mobileSidebarOpen;
 
   return (
     <div className="base-gantt-view" data-swipe-ignore="true">
       {/* 1. Gantt Toolbar */}
-      <div className="gantt-toolbar">
+      <div className="gantt-toolbar" onClick={() => setSelectedTaskPath(null)}>
         <div className="gantt-toolbar-group">
+          {isMobile && (
+            <button
+              type="button"
+              className={`gantt-toolbar-btn gantt-mobile-sidebar-toggle ${mobileSidebarOpen ? 'active' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setMobileSidebarOpen((v) => !v);
+              }}
+              title={t('gantt.toggleTaskList', 'Aufgabenliste ein-/ausblenden')}
+              aria-label={t('gantt.toggleTaskList', 'Aufgabenliste ein-/ausblenden')}
+            >
+              <PanelLeft size={15} />
+            </button>
+          )}
+          {isMobile && !readOnly && (
+            <button
+              type="button"
+              className="gantt-toolbar-btn gantt-mobile-add-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                handleOpenInsertMenuAt(rect.left, rect.bottom + 4, todayIso);
+              }}
+              title={t('gantt.addTaskTooltip', { count: unscheduledRecords.length })}
+              aria-label={t('gantt.insertTaskHeading', 'Aufgabe einplanen')}
+            >
+              <Plus size={15} />
+              {unscheduledRecords.length > 0 && (
+                <span className="gantt-add-task-badge">{unscheduledRecords.length}</span>
+              )}
+            </button>
+          )}
           <div className="gantt-zoom-switcher" role="group" aria-label={t('gantt.zoomLabel', 'Zoom')}>
             {(['day', 'week', 'month'] as GanttZoomLevel[]).map((z) => (
               <button
@@ -1256,69 +1406,157 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
 
       {/* 2. Split Timeline Container */}
       <div className="gantt-main-area">
-        {/* Sticky Left Task Column */}
-        <div
-          className="gantt-sidebar"
-          onContextMenu={(e) => handleEmptyAreaContextMenu(e, false)}
-        >
-          <div className="gantt-sidebar-header">
-            <span>{t('gantt.taskColumn', 'Aufgabe')}</span>
-            {!readOnly && (
-              <button
-                type="button"
-                className="gantt-add-task-btn"
-                title={t('gantt.addTaskTooltip', { count: unscheduledRecords.length })}
-                aria-label={t('gantt.insertTaskHeading', 'Aufgabe einplanen')}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  handleOpenInsertMenuAt(rect.left, rect.bottom + 4, todayIso);
-                }}
-              >
-                <Plus size={14} />
-                {unscheduledRecords.length > 0 && (
-                  <span className="gantt-add-task-badge">{unscheduledRecords.length}</span>
+        {/* Mobile Sidebar Backdrop */}
+        {isMobile && mobileSidebarOpen && (
+          <div
+            className="gantt-mobile-sidebar-backdrop"
+            onClick={() => setMobileSidebarOpen(false)}
+          />
+        )}
+
+        {/* Sticky Left Task Column (hidden by default on mobile; toggled via toolbar button) */}
+        {showSidebar && (
+          <div
+            className={`gantt-sidebar ${isMobile ? 'is-mobile-drawer' : ''}`}
+            onContextMenu={(e) => handleEmptyAreaContextMenu(e, false)}
+          >
+            <div className="gantt-sidebar-header">
+              <span>{t('gantt.taskColumn', 'Aufgabe')}</span>
+              <div className="gantt-sidebar-header-actions">
+                {!readOnly && (
+                  <button
+                    type="button"
+                    className="gantt-add-task-btn"
+                    title={t('gantt.addTaskTooltip', { count: unscheduledRecords.length })}
+                    aria-label={t('gantt.insertTaskHeading', 'Aufgabe einplanen')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      handleOpenInsertMenuAt(rect.left, rect.bottom + 4, todayIso);
+                    }}
+                  >
+                    <Plus size={14} />
+                    {unscheduledRecords.length > 0 && (
+                      <span className="gantt-add-task-badge">{unscheduledRecords.length}</span>
+                    )}
+                  </button>
                 )}
-              </button>
-            )}
-          </div>
-          <div className="gantt-sidebar-rows">
-            {scheduledItems.length === 0 ? (
-              <div className="gantt-sidebar-empty">
-                {t('gantt.noScheduledTasks', 'Keine geplanten Aufgaben')}
+                {isMobile && (
+                  <button
+                    type="button"
+                    className="gantt-sidebar-close-btn"
+                    onClick={() => setMobileSidebarOpen(false)}
+                    aria-label={t('common.close', 'Schließen')}
+                  >
+                    <X size={15} />
+                  </button>
+                )}
               </div>
-            ) : (
-              scheduledItems.map((item) => (
-                <div
-                  key={item.path}
-                  className={`gantt-sidebar-row ${selectedTaskPath === item.path ? 'is-selected' : ''}`}
-                  style={{ height: `${ROW_HEIGHT}px` }}
-                  onClick={() => setModalRecordPath(item.path)}
-                  onContextMenu={(e) => {
-                    if (readOnly) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setInsertMenu(null);
-                    setLinkPopover(null);
-                    setSelectedTaskPath(item.path);
-                    setBarContextMenu({ path: item.path, x: e.clientX, y: e.clientY });
-                  }}
-                  title={`${item.name} (${item.start} – ${item.due})`}
-                >
-                  <span className="gantt-sidebar-task-name">{item.name}</span>
-                  <span className="gantt-sidebar-task-progress">{item.progress}%</span>
+            </div>
+            <div
+              className="gantt-sidebar-rows"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setSelectedTaskPath(null);
+              }}
+            >
+              {scheduledItems.length === 0 ? (
+                <div className="gantt-sidebar-empty">
+                  {t('gantt.noScheduledTasks', 'Keine geplanten Aufgaben')}
                 </div>
-              ))
-            )}
+              ) : (
+                scheduledItems.map((item, idx) => (
+                  <div
+                    key={item.path}
+                    draggable={!readOnly}
+                    onDragStart={(e) => {
+                      if (readOnly) return;
+                      setDraggingRowPath(item.path);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', item.path);
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggingRowPath || draggingRowPath === item.path) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      setDragOverRowPath(item.path);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverRowPath === item.path) setDragOverRowPath(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const sourcePath = draggingRowPath || e.dataTransfer.getData('text/plain');
+                      setDraggingRowPath(null);
+                      setDragOverRowPath(null);
+                      if (sourcePath && sourcePath !== item.path) {
+                        handleMoveRow(sourcePath, item.path);
+                      }
+                    }}
+                    onDragEnd={() => {
+                      setDraggingRowPath(null);
+                      setDragOverRowPath(null);
+                    }}
+                    className={`gantt-sidebar-row ${selectedTaskPath === item.path ? 'is-selected' : ''} ${
+                      dragOverRowPath === item.path ? 'is-row-drag-over' : ''
+                    }`}
+                    style={{ height: `${ROW_HEIGHT}px` }}
+                    onClick={() => {
+                      setModalRecordPath(item.path);
+                      if (isMobile) setMobileSidebarOpen(false);
+                    }}
+                    title={`${item.name} (${item.start} – ${item.due})`}
+                  >
+                    {!readOnly && (
+                      <span className="gantt-row-drag-grip" aria-hidden="true">
+                        <GripVertical size={13} />
+                      </span>
+                    )}
+                    <span className="gantt-sidebar-task-name">{item.name}</span>
+                    {!readOnly && (
+                      <div
+                        className="gantt-row-reorder-btns"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className="gantt-row-move-btn"
+                          disabled={idx === 0}
+                          aria-label={t('gantt.moveRowUp', 'Nach oben verschieben')}
+                          title={t('gantt.moveRowUp', 'Nach oben verschieben')}
+                          onClick={() => handleStepRowOrder(item.path, -1)}
+                        >
+                          <ChevronUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="gantt-row-move-btn"
+                          disabled={idx === scheduledItems.length - 1}
+                          aria-label={t('gantt.moveRowDown', 'Nach unten verschieben')}
+                          title={t('gantt.moveRowDown', 'Nach unten verschieben')}
+                          onClick={() => handleStepRowOrder(item.path, 1)}
+                        >
+                          <ChevronDown size={12} />
+                        </button>
+                      </div>
+                    )}
+                    <span className="gantt-sidebar-task-progress">{item.progress}%</span>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Scrollable Right Timeline Grid */}
         <div
           className="gantt-timeline-scroll"
           ref={timelineScrollRef}
           data-swipe-ignore="true"
-          onClick={() => {
+          onClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (!target?.closest('.gantt-bar, .gantt-link-popover')) {
+              setSelectedTaskPath(null);
+            }
             setLinkPopover(null);
             setInsertMenu(null);
           }}
@@ -1503,12 +1741,8 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
                     }}
                     onPointerDown={(e) => startBarInteraction(e, item, 'move')}
                     onContextMenu={(e) => {
-                      if (readOnly) return;
                       e.preventDefault();
                       e.stopPropagation();
-                      setLinkPopover(null);
-                      setSelectedTaskPath(item.path);
-                      setBarContextMenu({ path: item.path, x: e.clientX, y: e.clientY });
                     }}
                     title={`${item.name}: ${item.start} – ${item.due} (${item.progress}%)`}
                   >
@@ -1654,7 +1888,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
         </div>
       </div>
 
-      {/* 3. Detail Popup / Mobile BottomSheet */}
+      {/* 3. Unified Detail Popup / Mobile BottomSheet (Dates, Progress, Color, Links, Remove) */}
       {modalRecord && modalFields && (
         <GanttTaskModal
           isOpen={true}
@@ -1665,9 +1899,11 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
           initialDue={modalFields.due}
           initialProgress={modalFields.progress}
           initialStatus={modalFields.status}
+          initialColor={modalFields.cardColor}
           initialLinks={modalFields.links}
           allGanttTasks={allGanttTasks}
           onSave={handleModalSave}
+          onRemoveFromGantt={handleRemoveFromGantt}
           onOpenNote={onSelectNote}
           readOnly={readOnly}
         />
@@ -1726,82 +1962,6 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
                   </button>
                 ))
               )}
-            </div>
-          </div>,
-          document.body
-        );
-      })()}
-
-      {/* 5. Right-Click Bar Color Context Menu (shared `cardColor` with Kanban) */}
-      {barContextMenu && !readOnly && (() => {
-        const targetItem = scheduledItems.find((i) => i.path === barContextMenu.path);
-        if (!targetItem) return null;
-        const menuWidth = 220;
-        const menuHeight = 250;
-        const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
-        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-        const clampedLeft = Math.max(8, Math.min(barContextMenu.x, vw - menuWidth - 8));
-        const clampedTop = Math.max(8, Math.min(barContextMenu.y, vh - menuHeight - 8));
-
-        return createPortal(
-          <div
-            ref={barContextMenuRef}
-            className="base-card-context-menu gantt-bar-context-menu"
-            role="menu"
-            aria-label={t('board.cardColor', 'Kartenfarbe')}
-            style={{ left: `${clampedLeft}px`, top: `${clampedTop}px` }}
-            onClick={(e) => e.stopPropagation()}
-            onContextMenu={(e) => e.preventDefault()}
-          >
-            <div className="base-card-context-menu-section">
-              <div className="base-card-context-menu-label">
-                <Palette size={12} />
-                <span>{t('board.cardColor', 'Kartenfarbe')}</span>
-              </div>
-              <div className="base-card-color-grid">
-                {GANTT_BAR_COLOR_OPTIONS.map((opt) => {
-                  const isActive = targetItem.cardColor === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={isActive}
-                      className={`base-card-color-option ${isActive ? 'is-active' : ''}`}
-                      data-gantt-color-option={opt.value}
-                      onClick={async () => {
-                        setBarContextMenu(null);
-                        await handleChangeBarColor(targetItem.path, opt.value);
-                      }}
-                    >
-                      <span
-                        className={`base-card-color-swatch base-card-color-swatch--${opt.value}`}
-                      />
-                      <span className="base-card-color-label">
-                        {t(opt.labelKey, opt.fallback)}
-                      </span>
-                      {isActive && <Check size={12} className="base-card-color-check" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="base-card-context-menu-divider" />
-
-            <div className="base-card-context-menu-section">
-              <button
-                type="button"
-                role="menuitem"
-                className="base-dropdown-item"
-                onClick={() => {
-                  setBarContextMenu(null);
-                  onSelectNote(targetItem.path);
-                }}
-              >
-                <FileText size={13} />
-                <span>{t('gantt.openNote', 'Notiz öffnen')}</span>
-              </button>
             </div>
           </div>,
           document.body

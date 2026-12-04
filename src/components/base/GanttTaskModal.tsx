@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { ExternalLink, Plus, X, Link2, Calendar } from 'lucide-react';
+import { ExternalLink, Plus, X, Link2, Calendar, Palette, Check, Trash2 } from 'lucide-react';
 import type { GanttLink, GanttLinkType } from '../../../shared/types';
 import type { BaseRecord } from '../../base/baseEngine';
+import { normalizeBoardCardColor, type BoardCardColor } from '../../base/baseConfig';
 import {
   addDays,
   createDefaultTargetResolver,
@@ -16,12 +17,26 @@ import { useTranslation } from '../../i18n';
 import { BottomSheet, useIsMobile } from '../BottomSheet';
 import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
 
+const GANTT_MODAL_COLOR_OPTIONS: {
+  value: BoardCardColor;
+  labelKey: string;
+  fallback: string;
+}[] = [
+  { value: 'default', labelKey: 'board.colorDefault', fallback: 'Gray (Default)' },
+  { value: 'red', labelKey: 'board.colorRed', fallback: 'Red' },
+  { value: 'green', labelKey: 'board.colorGreen', fallback: 'Green' },
+  { value: 'yellow', labelKey: 'board.colorYellow', fallback: 'Yellow' },
+  { value: 'blue', labelKey: 'board.colorBlue', fallback: 'Blue' },
+  { value: 'orange', labelKey: 'board.colorOrange', fallback: 'Orange' },
+];
+
 export interface GanttTaskModalSavePayload {
   path: string;
   start: string;
   due: string;
   progress: number;
   status?: string;
+  cardColor: BoardCardColor;
   gantt_links: GanttLink[];
   cascade: boolean;
 }
@@ -35,9 +50,11 @@ export interface GanttTaskModalProps {
   initialDue: string;
   initialProgress: number;
   initialStatus: string;
+  initialColor?: BoardCardColor;
   initialLinks: GanttLink[];
   allGanttTasks: GanttTaskInput[];
   onSave: (payload: GanttTaskModalSavePayload) => Promise<void> | void;
+  onRemoveFromGantt?: (path: string) => Promise<void> | void;
   onOpenNote: (path: string) => void;
   readOnly?: boolean;
 }
@@ -67,9 +84,11 @@ export const GanttTaskModal: React.FC<GanttTaskModalProps> = ({
   initialDue,
   initialProgress,
   initialStatus,
+  initialColor = 'default',
   initialLinks,
   allGanttTasks,
   onSave,
+  onRemoveFromGantt,
   onOpenNote,
   readOnly = false,
 }) => {
@@ -85,6 +104,9 @@ export const GanttTaskModal: React.FC<GanttTaskModalProps> = ({
   );
   const [progress, setProgress] = useState<number>(() =>
     Math.min(100, Math.max(0, Math.round(Number(initialProgress) || 0)))
+  );
+  const [cardColor, setCardColor] = useState<BoardCardColor>(() =>
+    normalizeBoardCardColor(initialColor)
   );
   const [cascade, setCascade] = useState<boolean>(false);
   const [links, setLinks] = useState<EditableGanttLinkRow[]>(() =>
@@ -108,6 +130,7 @@ export const GanttTaskModal: React.FC<GanttTaskModalProps> = ({
         : 0
     );
     setProgress(Math.min(100, Math.max(0, Math.round(Number(initialProgress) || 0))));
+    setCardColor(normalizeBoardCardColor(initialColor));
     setCascade(false);
     setLinks(
       initialLinks.map((l, idx) => ({
@@ -117,7 +140,7 @@ export const GanttTaskModal: React.FC<GanttTaskModalProps> = ({
         offset: l.offset,
       }))
     );
-  }, [isOpen, record.file.path, initialStart, initialDue, initialProgress, initialLinks]);
+  }, [isOpen, record.file.path, initialStart, initialDue, initialProgress, initialColor, initialLinks]);
 
   // Escape key on desktop
   useEffect(() => {
@@ -270,6 +293,7 @@ export const GanttTaskModal: React.FC<GanttTaskModalProps> = ({
         due: due < start ? start : due,
         progress: synced.progress,
         status: typeof synced.status === 'string' ? synced.status : undefined,
+        cardColor,
         gantt_links: cleanedLinks,
         cascade,
       });
@@ -379,6 +403,37 @@ export const GanttTaskModal: React.FC<GanttTaskModalProps> = ({
         </div>
       </div>
 
+      {/* Bar / Card Color (shared `cardColor` with Kanban Board) */}
+      <div className="gantt-modal-section">
+        <div className="gantt-modal-section-header">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <Palette size={14} />
+            <span>{t('board.cardColor', 'Farbe')}</span>
+          </span>
+        </div>
+        <div className="gantt-modal-color-grid" role="radiogroup" aria-label={t('board.cardColor', 'Farbe')}>
+          {GANTT_MODAL_COLOR_OPTIONS.map((opt) => {
+            const isActive = cardColor === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={isActive}
+                disabled={readOnly}
+                className={`base-card-color-option gantt-modal-color-option ${isActive ? 'is-active' : ''}`}
+                data-gantt-color-option={opt.value}
+                onClick={() => setCardColor(opt.value)}
+              >
+                <span className={`base-card-color-swatch base-card-color-swatch--${opt.value}`} />
+                <span className="base-card-color-label">{t(opt.labelKey, opt.fallback)}</span>
+                {isActive && <Check size={12} className="base-card-color-check" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Predecessors (gantt_links) */}
       <div className="gantt-modal-section">
         <div className="gantt-modal-section-header">
@@ -464,19 +519,43 @@ export const GanttTaskModal: React.FC<GanttTaskModalProps> = ({
 
   const footerActions = (
     <div className="gantt-modal-footer">
-      <button type="button" className="base-btn secondary-btn" onClick={onClose}>
-        {t('common.cancel', 'Abbrechen')}
-      </button>
-      {!readOnly && (
-        <button
-          type="submit"
-          form="gantt-task-modal-form"
-          className="base-btn primary-btn"
-          disabled={saving || parseCalendarDate(start) === null || parseCalendarDate(due) === null}
-        >
-          {t('common.save', 'Speichern')}
+      <div className="gantt-modal-footer-left">
+        {!readOnly && onRemoveFromGantt && (
+          <button
+            type="button"
+            className="base-btn gantt-modal-remove-btn"
+            disabled={saving}
+            onClick={async () => {
+              setSaving(true);
+              try {
+                await onRemoveFromGantt(record.file.path);
+                onClose();
+              } finally {
+                setSaving(false);
+              }
+            }}
+            title={t('gantt.removeFromGanttTooltip', 'Start- und Enddatum entfernen (Notiz bleibt erhalten)')}
+          >
+            <Trash2 size={14} />
+            <span>{t('gantt.removeFromGantt', 'Aus Gantt entfernen')}</span>
+          </button>
+        )}
+      </div>
+      <div className="gantt-modal-footer-right">
+        <button type="button" className="base-btn secondary-btn" onClick={onClose}>
+          {t('common.cancel', 'Abbrechen')}
         </button>
-      )}
+        {!readOnly && (
+          <button
+            type="submit"
+            form="gantt-task-modal-form"
+            className="base-btn primary-btn"
+            disabled={saving || parseCalendarDate(start) === null || parseCalendarDate(due) === null}
+          >
+            {t('common.save', 'Speichern')}
+          </button>
+        )}
+      </div>
     </div>
   );
 

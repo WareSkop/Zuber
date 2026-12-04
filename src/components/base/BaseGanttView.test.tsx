@@ -316,12 +316,18 @@ describe('BaseGanttView & GanttTaskModal', () => {
     );
   });
 
-  it('opens right-click color context menu on Gantt bar and persists shared Kanban cardColor field', async () => {
+  it('opens unified modal on bar click to change shared cardColor, remove from Gantt, reorder rows, and hides sidebar by default on mobile', async () => {
     const recA = makeRecord('Projekte/Task A.md', {
       start: '2026-12-01',
       due: '2026-12-05',
       progress: 50,
       status: 'inWork',
+    });
+    const recB = makeRecord('Projekte/Task B.md', {
+      start: '2026-12-06',
+      due: '2026-12-09',
+      progress: 20,
+      status: 'Open',
     });
 
     const view: BaseViewConfig = {
@@ -330,36 +336,48 @@ describe('BaseGanttView & GanttTaskModal', () => {
       gantt: { zoom: 'day' },
     };
 
+    const onUpdateConfig = vi.fn();
+
     await act(async () => {
       root.render(
         <I18nProvider>
           <BaseGanttView
-            queryResult={makeQueryResult([recA], view)}
+            queryResult={makeQueryResult([recA, recB], view)}
             view={view}
             onSelectNote={vi.fn()}
+            onUpdateConfig={onUpdateConfig}
           />
         </I18nProvider>
       );
     });
 
+    // 1. Right-clicking a bar no longer opens a separate color popup
     const barEl = container.querySelector('[data-gantt-path="Projekte/Task A.md"]') as HTMLElement;
     expect(barEl).toBeTruthy();
-
     await act(async () => {
       barEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 140 }));
     });
+    expect(document.querySelector('.gantt-bar-context-menu')).toBeNull();
 
-    const orangeOption = document.querySelector('[data-gantt-color-option="orange"]') as HTMLButtonElement;
+    // 2. Clicking the sidebar row opens the unified GanttTaskModal with color picker & Remove from Gantt
+    const sidebarRows = Array.from(container.querySelectorAll('.gantt-sidebar-row')) as HTMLElement[];
+    expect(sidebarRows.length).toBe(2);
+    await act(async () => {
+      sidebarRows[0].click();
+    });
+
+    const orangeOption = container.querySelector('[data-gantt-color-option="orange"]') as HTMLButtonElement;
     expect(orangeOption).toBeTruthy();
-
     await act(async () => {
       orangeOption.click();
     });
 
-    // Bar immediately reflects the Kanban color class
-    expect(barEl.className).toContain('gantt-bar-color-orange');
+    const form = container.querySelector('#gantt-task-modal-form') as HTMLFormElement;
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
 
-    // Frontmatter `cardColor` is persisted via api.saveNote
+    expect(barEl.className).toContain('gantt-bar-color-orange');
     expect(api.saveNote).toHaveBeenCalledWith(
       expect.objectContaining({
         path: 'Projekte/Task A.md',
@@ -369,12 +387,56 @@ describe('BaseGanttView & GanttTaskModal', () => {
       })
     );
 
-    // Undo restores default color
+    // 3. Reorder row down persists view.gantt.rowOrder
+    const moveDownBtn = sidebarRows[0].querySelectorAll('.gantt-row-move-btn')[1] as HTMLButtonElement;
+    await act(async () => {
+      moveDownBtn.click();
+    });
+    expect(onUpdateConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        gantt: expect.objectContaining({
+          rowOrder: ['Projekte/Task B.md', 'Projekte/Task A.md'],
+        }),
+      })
+    );
+
+    // 4. Open modal again and click "Remove from Gantt" -> removes bar without deleting note (and is undoable)
+    const updatedRows = Array.from(container.querySelectorAll('.gantt-sidebar-row')) as HTMLElement[];
+    await act(async () => {
+      updatedRows[1].click(); // Task A
+    });
+    const removeBtn = container.querySelector('.gantt-modal-remove-btn') as HTMLButtonElement;
+    expect(removeBtn).toBeTruthy();
+    await act(async () => {
+      removeBtn.click();
+    });
+    expect(container.querySelector('[data-gantt-path="Projekte/Task A.md"]')).toBeNull();
+
+    // Undo brings Task A back
     const undoBtn = container.querySelector('.gantt-undo-btn') as HTMLButtonElement;
-    expect(undoBtn.disabled).toBe(false);
     await act(async () => {
       undoBtn.click();
     });
-    expect(barEl.className).not.toContain('gantt-bar-color-orange');
+    expect(container.querySelector('[data-gantt-path="Projekte/Task A.md"]')).toBeTruthy();
+
+    // 5. Mobile viewport (< 768px): left sidebar is hidden by default and toggled via toolbar button
+    const origInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 400, configurable: true, writable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    expect(container.querySelector('.gantt-sidebar')).toBeNull();
+    const toggleSidebarBtn = container.querySelector('.gantt-mobile-sidebar-toggle') as HTMLButtonElement;
+    expect(toggleSidebarBtn).toBeTruthy();
+    await act(async () => {
+      toggleSidebarBtn.click();
+    });
+    expect(container.querySelector('.gantt-sidebar.is-mobile-drawer')).toBeTruthy();
+
+    Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
   });
 });

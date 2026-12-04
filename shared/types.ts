@@ -304,6 +304,7 @@ export type GanttZoomLevel = 'day' | 'week' | 'month';
 
 export interface BaseGanttConfig {
   zoom?: GanttZoomLevel;
+  rowOrder?: string[];
 }
 
 export interface BaseViewConfig {

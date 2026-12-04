@@ -102,6 +102,7 @@ export type GanttZoomLevel = 'day' | 'week' | 'month';
 
 export interface BaseGanttConfig {
   zoom?: GanttZoomLevel;
+  rowOrder?: string[];
 }
 
 export const VALID_GANTT_ZOOM_LEVELS: readonly GanttZoomLevel[] = ['day', 'week', 'month'] as const;
@@ -175,6 +176,9 @@ export function parseBaseYaml(rawYaml: string): BaseConfig {
             v.gantt && typeof v.gantt === 'object'
               ? {
                   ...(normalizeGanttZoom(v.gantt.zoom) ? { zoom: normalizeGanttZoom(v.gantt.zoom) } : {}),
+                  ...(Array.isArray(v.gantt.rowOrder)
+                    ? { rowOrder: v.gantt.rowOrder.map((p: any) => String(p)).filter(Boolean) }
+                    : {}),
                 }
               : undefined,
           columnLimit: typeof v.columnLimit === 'number' ? v.columnLimit : undefined,
@@ -683,9 +687,16 @@ export function stringifyBaseYaml(config: BaseConfig): string {
     }
 
     if (v.gantt && typeof v.gantt === 'object') {
+      const ganttObj: Record<string, any> = {};
       const zoom = normalizeGanttZoom(v.gantt.zoom);
       if (zoom) {
-        vObj.gantt = { zoom };
+        ganttObj.zoom = zoom;
+      }
+      if (Array.isArray(v.gantt.rowOrder) && v.gantt.rowOrder.length > 0) {
+        ganttObj.rowOrder = v.gantt.rowOrder.filter((p) => typeof p === 'string' && p.trim().length > 0);
+      }
+      if (Object.keys(ganttObj).length > 0) {
+        vObj.gantt = ganttObj;
       }
     }
 
