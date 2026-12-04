@@ -294,4 +294,66 @@ describe('BaseGanttView & GanttTaskModal', () => {
       })
     );
   });
+
+  it('opens right-click color context menu on Gantt bar and persists shared Kanban cardColor field', async () => {
+    const recA = makeRecord('Projekte/Task A.md', {
+      start: '2026-12-01',
+      due: '2026-12-05',
+      progress: 50,
+      status: 'inWork',
+    });
+
+    const view: BaseViewConfig = {
+      type: 'gantt',
+      name: 'Projektplan',
+      gantt: { zoom: 'day' },
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <BaseGanttView
+            queryResult={makeQueryResult([recA], view)}
+            view={view}
+            onSelectNote={vi.fn()}
+          />
+        </I18nProvider>
+      );
+    });
+
+    const barEl = container.querySelector('[data-gantt-path="Projekte/Task A.md"]') as HTMLElement;
+    expect(barEl).toBeTruthy();
+
+    await act(async () => {
+      barEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 140 }));
+    });
+
+    const orangeOption = document.querySelector('[data-gantt-color-option="orange"]') as HTMLButtonElement;
+    expect(orangeOption).toBeTruthy();
+
+    await act(async () => {
+      orangeOption.click();
+    });
+
+    // Bar immediately reflects the Kanban color class
+    expect(barEl.className).toContain('gantt-bar-color-orange');
+
+    // Frontmatter `cardColor` is persisted via api.saveNote
+    expect(api.saveNote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: 'Projekte/Task A.md',
+        properties: expect.arrayContaining([
+          expect.objectContaining({ key: 'cardColor', value: 'orange' }),
+        ]),
+      })
+    );
+
+    // Undo restores default color
+    const undoBtn = container.querySelector('.gantt-undo-btn') as HTMLButtonElement;
+    expect(undoBtn.disabled).toBe(false);
+    await act(async () => {
+      undoBtn.click();
+    });
+    expect(barEl.className).not.toContain('gantt-bar-color-orange');
+  });
 });

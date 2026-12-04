@@ -1,9 +1,13 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Calendar,
+  Check,
   ChevronDown,
   ChevronRight,
+  FileText,
   Link2,
+  Palette,
   Plus,
   Trash2,
   Undo2,
@@ -13,7 +17,11 @@ import type { FrontmatterProperty, GanttLink, GanttLinkType, GanttZoomLevel } fr
 import { normalizeGanttLinks } from '../../../shared/markdownUtils';
 import type { BaseQueryResult, BaseRecord } from '../../base/baseEngine';
 import { getPropertyValue } from '../../base/baseEngine';
-import type { BaseViewConfig } from '../../base/baseConfig';
+import {
+  normalizeBoardCardColor,
+  type BaseViewConfig,
+  type BoardCardColor,
+} from '../../base/baseConfig';
 import {
   addDays,
   computeCascadeShift,
@@ -47,6 +55,7 @@ interface GanttNoteOverride {
   gantt_links?: GanttLink[] | null;
   progress?: number | null;
   status?: string | null;
+  cardColor?: string | null;
 }
 
 interface UndoEntry {
@@ -57,6 +66,7 @@ interface UndoEntry {
     gantt_links?: GanttLink[] | null;
     progress?: number | null;
     status?: string | null;
+    cardColor?: string | null;
   }>;
 }
 
@@ -73,8 +83,22 @@ interface ScheduledGanttItem {
   status: string;
   links: GanttLink[];
   isDone: boolean;
+  cardColor: BoardCardColor;
   colorClass: string;
 }
+
+const GANTT_BAR_COLOR_OPTIONS: {
+  value: BoardCardColor;
+  labelKey: string;
+  fallback: string;
+}[] = [
+  { value: 'default', labelKey: 'board.colorDefault', fallback: 'Gray (Default)' },
+  { value: 'red', labelKey: 'board.colorRed', fallback: 'Red' },
+  { value: 'green', labelKey: 'board.colorGreen', fallback: 'Green' },
+  { value: 'yellow', labelKey: 'board.colorYellow', fallback: 'Yellow' },
+  { value: 'blue', labelKey: 'board.colorBlue', fallback: 'Blue' },
+  { value: 'orange', labelKey: 'board.colorOrange', fallback: 'Orange' },
+];
 
 interface LinkPopoverState {
   successorPath: string;
@@ -150,6 +174,12 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
   const [selectedTaskPath, setSelectedTaskPath] = useState<string | null>(null);
   const [modalRecordPath, setModalRecordPath] = useState<string | null>(null);
   const [linkPopover, setLinkPopover] = useState<LinkPopoverState | null>(null);
+  const [barContextMenu, setBarContextMenu] = useState<{
+    path: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const barContextMenuRef = useRef<HTMLDivElement>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Drag / resize state
@@ -193,6 +223,28 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
     };
   }, []);
 
+  // Close bar context menu on outside click or Escape
+  useEffect(() => {
+    if (!barContextMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (barContextMenuRef.current && !barContextMenuRef.current.contains(e.target as Node)) {
+        setBarContextMenu(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setBarContextMenu(null);
+      }
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [barContextMenu]);
+
   const allRecords = useMemo(() => queryResult?.records || [], [queryResult?.records]);
 
   // Effective field helper (record properties + optimistic overrides)
@@ -209,6 +261,10 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
         ov && 'status' in ov ? ov.status : getPropertyValue(rec, 'status');
       const rawLinks =
         ov && 'gantt_links' in ov ? ov.gantt_links : getPropertyValue(rec, 'gantt_links');
+      const rawCardColor =
+        ov && 'cardColor' in ov
+          ? ov.cardColor
+          : (getPropertyValue(rec, 'cardColor') ?? getPropertyValue(rec, 'color'));
 
       const startStr = typeof rawStart === 'string' && parseCalendarDate(rawStart) !== null ? rawStart.trim() : null;
       const dueStr = typeof rawDue === 'string' && parseCalendarDate(rawDue) !== null ? rawDue.trim() : null;
@@ -217,7 +273,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
         : 0;
       const statusStr = rawStatus !== undefined && rawStatus !== null ? String(rawStatus) : '';
       const links = normalizeGanttLinks(rawLinks);
-      const cardColor = getPropertyValue(rec, 'cardColor') ?? getPropertyValue(rec, 'color');
+      const cardColor = normalizeBoardCardColor(rawCardColor);
 
       return {
         start: startStr,
@@ -225,6 +281,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
         progress: progressNum,
         status: statusStr,
         links,
+        cardColor,
         colorClass: resolveColorClass(cardColor),
       };
     },
@@ -262,6 +319,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
           status: fields.status,
           links: fields.links,
           isDone: fields.progress >= 100 || isDoneStatus(fields.status),
+          cardColor: fields.cardColor,
           colorClass: fields.colorClass,
         });
 
@@ -387,6 +445,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
         gantt_links?: GanttLink[] | null;
         progress?: number | null;
         status?: string | null;
+        cardColor?: string | null;
       }>,
       options?: { gitCommitReason?: string }
     ) => {
@@ -403,6 +462,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
             ...(p.gantt_links !== undefined ? { gantt_links: p.gantt_links } : {}),
             ...(p.progress !== undefined ? { progress: p.progress } : {}),
             ...(p.status !== undefined ? { status: p.status } : {}),
+            ...(p.cardColor !== undefined ? { cardColor: p.cardColor } : {}),
           };
         }
         return next;
@@ -464,6 +524,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
           }
           if (patch.progress !== undefined) applyField('progress', patch.progress, 'number');
           if (patch.status !== undefined) applyField('status', patch.status, 'text');
+          if (patch.cardColor !== undefined) applyField('cardColor', patch.cardColor, 'text');
 
           try {
             await api.saveNote({
@@ -487,6 +548,8 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
             if (patch.progress !== undefined)
               await onCellChange(patch.path, 'progress', patch.progress).catch(() => {});
             if (patch.status !== undefined) await onCellChange(patch.path, 'status', patch.status).catch(() => {});
+            if (patch.cardColor !== undefined)
+              await onCellChange(patch.path, 'cardColor', patch.cardColor ?? '').catch(() => {});
           }
         }
 
@@ -523,6 +586,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
           gantt_links: f.links.map((l) => ({ ...l })),
           progress: f.progress,
           status: f.status || null,
+          cardColor: f.cardColor === 'default' ? null : f.cardColor,
         };
       });
       setUndoStack((prev) => [...prev.slice(-(MAX_UNDO_STEPS - 1)), { snapshots }]);
@@ -563,6 +627,14 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [readOnly, undoStack.length, handleUndo]);
+
+  // Change bar color (shared `cardColor` frontmatter field with Kanban board)
+  const handleChangeBarColor = async (notePath: string, color: BoardCardColor) => {
+    if (readOnly) return;
+    pushUndoSnapshot([notePath]);
+    const nextVal = color === 'default' ? null : color;
+    await persistPatches([{ path: notePath, cardColor: nextVal }]);
+  };
 
   // Schedule an unscheduled note (start = today, due = tomorrow) and open modal
   const handleScheduleUnscheduled = async (rec: BaseRecord) => {
@@ -1333,6 +1405,14 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
                       height: `${coords.height}px`,
                     }}
                     onPointerDown={(e) => startBarInteraction(e, item, 'move')}
+                    onContextMenu={(e) => {
+                      if (readOnly) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setLinkPopover(null);
+                      setSelectedTaskPath(item.path);
+                      setBarContextMenu({ path: item.path, x: e.clientX, y: e.clientY });
+                    }}
                     title={`${item.name}: ${item.start} – ${item.due} (${item.progress}%)`}
                   >
                     {/* Progress fill */}
@@ -1539,6 +1619,82 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
           readOnly={readOnly}
         />
       )}
+
+      {/* 5. Right-Click Bar Color Context Menu (shared `cardColor` with Kanban) */}
+      {barContextMenu && !readOnly && (() => {
+        const targetItem = scheduledItems.find((i) => i.path === barContextMenu.path);
+        if (!targetItem) return null;
+        const menuWidth = 220;
+        const menuHeight = 250;
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const clampedLeft = Math.max(8, Math.min(barContextMenu.x, vw - menuWidth - 8));
+        const clampedTop = Math.max(8, Math.min(barContextMenu.y, vh - menuHeight - 8));
+
+        return createPortal(
+          <div
+            ref={barContextMenuRef}
+            className="base-card-context-menu gantt-bar-context-menu"
+            role="menu"
+            aria-label={t('board.cardColor', 'Kartenfarbe')}
+            style={{ left: `${clampedLeft}px`, top: `${clampedTop}px` }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <div className="base-card-context-menu-section">
+              <div className="base-card-context-menu-label">
+                <Palette size={12} />
+                <span>{t('board.cardColor', 'Kartenfarbe')}</span>
+              </div>
+              <div className="base-card-color-grid">
+                {GANTT_BAR_COLOR_OPTIONS.map((opt) => {
+                  const isActive = targetItem.cardColor === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isActive}
+                      className={`base-card-color-option ${isActive ? 'is-active' : ''}`}
+                      data-gantt-color-option={opt.value}
+                      onClick={async () => {
+                        setBarContextMenu(null);
+                        await handleChangeBarColor(targetItem.path, opt.value);
+                      }}
+                    >
+                      <span
+                        className={`base-card-color-swatch base-card-color-swatch--${opt.value}`}
+                      />
+                      <span className="base-card-color-label">
+                        {t(opt.labelKey, opt.fallback)}
+                      </span>
+                      {isActive && <Check size={12} className="base-card-color-check" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="base-card-context-menu-divider" />
+
+            <div className="base-card-context-menu-section">
+              <button
+                type="button"
+                role="menuitem"
+                className="base-dropdown-item"
+                onClick={() => {
+                  setBarContextMenu(null);
+                  onSelectNote(targetItem.path);
+                }}
+              >
+                <FileText size={13} />
+                <span>{t('gantt.openNote', 'Notiz öffnen')}</span>
+              </button>
+            </div>
+          </div>,
+          document.body
+        );
+      })()}
     </div>
   );
 };
