@@ -98,8 +98,22 @@ export function normalizeBoardCardColor(value: unknown): BoardCardColor {
     : 'default';
 }
 
+export type GanttZoomLevel = 'day' | 'week' | 'month';
+
+export interface BaseGanttConfig {
+  zoom?: GanttZoomLevel;
+}
+
+export const VALID_GANTT_ZOOM_LEVELS: readonly GanttZoomLevel[] = ['day', 'week', 'month'] as const;
+
+export function normalizeGanttZoom(value: unknown): GanttZoomLevel | undefined {
+  if (typeof value !== 'string') return undefined;
+  const lower = value.trim().toLowerCase() as GanttZoomLevel;
+  return (VALID_GANTT_ZOOM_LEVELS as readonly string[]).includes(lower) ? lower : undefined;
+}
+
 export interface BaseViewConfig {
-  type: 'table' | 'cards' | 'board' | 'list';
+  type: 'table' | 'cards' | 'board' | 'list' | 'gantt';
   name: string;
   limit?: number;
   columnLimit?: number; // Default max visible cards per column (default: 10)
@@ -117,6 +131,7 @@ export interface BaseViewConfig {
   groupBy?: BaseGroupBy;
   swimlanes?: BaseBoardSwimlaneConfig;
   columnSize?: Record<string, number>;
+  gantt?: BaseGanttConfig;
   [key: string]: any;
 }
 
@@ -146,8 +161,22 @@ export function parseBaseYaml(rawYaml: string): BaseConfig {
     const views: BaseViewConfig[] = Array.isArray(parsed.views) && parsed.views.length > 0
       ? parsed.views.map((v: any, idx: number) => ({
           ...v,
-          type: (v.type === 'cards' || v.type === 'board' || v.type === 'list') ? v.type : 'table',
-          name: v.name || (v.type === 'board' ? 'Board' : v.type === 'cards' ? 'Cards' : `Table ${idx + 1}`),
+          type: (v.type === 'cards' || v.type === 'board' || v.type === 'list' || v.type === 'gantt') ? v.type : 'table',
+          name:
+            v.name ||
+            (v.type === 'board'
+              ? 'Board'
+              : v.type === 'cards'
+                ? 'Cards'
+                : v.type === 'gantt'
+                  ? 'Gantt'
+                  : `Table ${idx + 1}`),
+          gantt:
+            v.gantt && typeof v.gantt === 'object'
+              ? {
+                  ...(normalizeGanttZoom(v.gantt.zoom) ? { zoom: normalizeGanttZoom(v.gantt.zoom) } : {}),
+                }
+              : undefined,
           columnLimit: typeof v.columnLimit === 'number' ? v.columnLimit : undefined,
           cardWidth: normalizeBoardCardWidth(v.cardWidth),
           newNoteFolder:
@@ -653,10 +682,17 @@ export function stringifyBaseYaml(config: BaseConfig): string {
       }
     }
 
+    if (v.gantt && typeof v.gantt === 'object') {
+      const zoom = normalizeGanttZoom(v.gantt.zoom);
+      if (zoom) {
+        vObj.gantt = { zoom };
+      }
+    }
+
     // Preserve any custom view fields
     for (const [k, val] of Object.entries(v)) {
       if (
-        !['type', 'name', 'limit', 'columnLimit', 'cardWidth', 'newNoteFolder', 'newNoteTemplate', 'order', 'columnSize', 'sort', 'boardSort', 'groupBy', 'swimlanes', 'filters'].includes(k) &&
+        !['type', 'name', 'limit', 'columnLimit', 'cardWidth', 'newNoteFolder', 'newNoteTemplate', 'order', 'columnSize', 'sort', 'boardSort', 'groupBy', 'swimlanes', 'filters', 'gantt'].includes(k) &&
         val !== undefined
       ) {
         vObj[k] = val;

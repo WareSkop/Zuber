@@ -32,6 +32,7 @@ import {
 } from '../../base/baseConfig';
 import { useTranslation } from '../../i18n';
 import { api } from '../../api';
+import { applyStatusChange, getGanttStatusSettings } from '../../base/ganttStatusSync';
 import { BaseBoardColumn, type BaseBoardColumnData } from './BaseBoardColumn';
 import { BaseBoardSwimlaneRow } from './BaseBoardSwimlaneRow';
 import { BaseBoardSortPopover } from './BaseBoardSortPopover';
@@ -148,7 +149,7 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
 
   // Optimistic in-memory overrides for zero-latency card moves: notePath -> { [propKey]: value }
   const [optimisticOverrides, setOptimisticOverrides] = useState<
-    Record<string, Record<string, string>>
+    Record<string, Record<string, any>>
   >({});
 
   // Local collapse overrides so collapsing works immediately even before parent re-renders
@@ -604,18 +605,42 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
       : queryResult?.columns || ['file.name'];
   const displayNames = queryResult?.columnDisplayNames || {};
 
-  // Helper to persist one or two frontmatter properties atomically
+  // Helper to persist one or more frontmatter properties atomically (including status ↔ progress sync)
   const updateNoteProperties = async (
     notePath: string,
-    updates: { prop: string; value: string }[]
+    updates: { prop: string; value: string | number }[]
   ) => {
     if (updates.length === 0) return;
+
+    const ganttSettings = getGanttStatusSettings();
+    const rec = allRecords.find((r) => r.file.path === notePath);
+    const statusUpdate = updates.find((u) => u.prop.toLowerCase() === 'status');
+    const effectiveUpdates: { prop: string; value: string | number }[] = [...updates];
+
+    if (statusUpdate && String(statusUpdate.value) !== '') {
+      const currentProgress = rec ? getEffectivePropValue(rec, 'progress') : undefined;
+      const synced = applyStatusChange(
+        {
+          status: rec ? getEffectivePropValue(rec, 'status') : undefined,
+          progress: currentProgress,
+        },
+        String(statusUpdate.value),
+        ganttSettings
+      );
+      if (
+        synced.progress !== undefined &&
+        synced.progress !== currentProgress &&
+        !effectiveUpdates.some((u) => u.prop.toLowerCase() === 'progress')
+      ) {
+        effectiveUpdates.push({ prop: 'progress', value: Number(synced.progress) });
+      }
+    }
 
     // 1. Instant optimistic update
     setOptimisticOverrides((prev) => {
       const existing = prev[notePath] || {};
       const nextForNote = { ...existing };
-      for (const u of updates) {
+      for (const u of effectiveUpdates) {
         nextForNote[u.prop] = u.value;
       }
       return {
@@ -628,8 +653,8 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
     // When updating multiple properties at once (or clearing properties), save atomically via api.getNote + api.saveNote,
     // and also notify onCellChange if provided for single-property compatibility.
     const isSaveNoteMocked = Boolean((api.saveNote as any)?.mock);
-    if (updates.length === 1 && onCellChange && updates[0].value !== '' && !isSaveNoteMocked) {
-      await onCellChange(notePath, updates[0].prop, updates[0].value);
+    if (effectiveUpdates.length === 1 && onCellChange && effectiveUpdates[0].value !== '' && !isSaveNoteMocked) {
+      await onCellChange(notePath, effectiveUpdates[0].prop, effectiveUpdates[0].value);
       return;
     }
 
@@ -647,19 +672,47 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
         }
       } catch (getErr) {
         // Fallback when api.getNote is not mocked in unit tests: reconstruct properties from in-memory record
-        const rec = allRecords.find((r) => r.file.path === notePath);
         if (rec && rec.properties) {
           existingProps = Object.entries(rec.properties).map(([k, v]) => ({
             key: k,
-            value: String(v ?? ''),
-            type: 'text',
+            value: typeof v === 'number' ? v : String(v ?? ''),
+            type: typeof v === 'number' ? 'number' : 'text',
           }));
         } else {
           throw getErr;
         }
       }
 
-      for (const u of updates) {
+      // Re-evaluate status ↔ progress sync against the authoritative loaded frontmatter
+      const finalUpdates = [...effectiveUpdates];
+      if (statusUpdate && String(statusUpdate.value) !== '') {
+        const diskProgressProp = existingProps.find(
+          (p: any) => typeof p?.key === 'string' && p.key.toLowerCase() === 'progress'
+        );
+        const diskStatusProp = existingProps.find(
+          (p: any) => typeof p?.key === 'string' && p.key.toLowerCase() === 'status'
+        );
+        const syncedDisk = applyStatusChange(
+          {
+            status: diskStatusProp?.value,
+            progress: diskProgressProp?.value,
+          },
+          String(statusUpdate.value),
+          ganttSettings
+        );
+        if (syncedDisk.progress !== undefined && syncedDisk.progress !== diskProgressProp?.value) {
+          const existingProgUpdateIdx = finalUpdates.findIndex(
+            (u) => u.prop.toLowerCase() === 'progress'
+          );
+          if (existingProgUpdateIdx >= 0) {
+            finalUpdates[existingProgUpdateIdx] = { prop: 'progress', value: Number(syncedDisk.progress) };
+          } else {
+            finalUpdates.push({ prop: 'progress', value: Number(syncedDisk.progress) });
+          }
+        }
+      }
+
+      for (const u of finalUpdates) {
         const propIdx = existingProps.findIndex(
           (p: any) => p.key.toLowerCase() === u.prop.toLowerCase()
         );
@@ -669,9 +722,17 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
             existingProps.splice(propIdx, 1);
           }
         } else if (propIdx >= 0) {
-          existingProps[propIdx] = { ...existingProps[propIdx], value: u.value };
+          existingProps[propIdx] = {
+            ...existingProps[propIdx],
+            value: u.value,
+            type: typeof u.value === 'number' ? 'number' : existingProps[propIdx].type,
+          };
         } else {
-          existingProps.push({ key: u.prop, value: u.value, type: 'text' });
+          existingProps.push({
+            key: u.prop,
+            value: u.value,
+            type: typeof u.value === 'number' ? 'number' : 'text',
+          });
         }
       }
 
@@ -683,7 +744,7 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
       });
 
       if (onCellChange) {
-        for (const u of updates) {
+        for (const u of finalUpdates) {
           try {
             await onCellChange(notePath, u.prop, u.value);
           } catch {}
@@ -692,7 +753,7 @@ export const BaseBoardView: React.FC<BaseBoardViewProps> = ({
     } catch (err) {
       // Fallback if api.getNote/saveNote fails in mock/test environments where only onCellChange is provided
       if (onCellChange) {
-        for (const u of updates) {
+        for (const u of effectiveUpdates) {
           try {
             await onCellChange(notePath, u.prop, u.value);
           } catch {}

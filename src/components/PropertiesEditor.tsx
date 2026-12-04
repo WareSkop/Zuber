@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Hash,
+  Link2,
   List,
   Plus,
   RefreshCw,
@@ -16,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { FrontmatterProperty, PropertyType } from '../../shared/types';
-import { normalizePropertyValue } from '../../shared/markdownUtils';
+import { normalizeGanttLinks, normalizePropertyValue } from '../../shared/markdownUtils';
 import { useTranslation } from '../i18n';
 import { api } from '../api';
 
@@ -105,6 +106,8 @@ export const PropertiesEditor: React.FC<PropertiesEditorProps> = ({
   const updateProperty = (index: number, patch: Partial<FrontmatterProperty>) => {
     const next = properties.map((prop, i) => {
       if (i !== index) return prop;
+      // Protect structured gantt_links from accidental mutation via generic inputs
+      if (prop.key.toLowerCase() === 'gantt_links') return prop;
       const updatedKey = patch.key !== undefined ? patch.key : prop.key;
       const updatedType = patch.type !== undefined ? patch.type : prop.type;
       const rawVal = patch.value !== undefined ? patch.value : prop.value;
@@ -243,6 +246,86 @@ export const PropertiesEditor: React.FC<PropertiesEditorProps> = ({
             </div>
           ) : (
             visibleEntries.map(({ prop, index }) => {
+              const isGanttLinksProp = prop.key.toLowerCase() === 'gantt_links';
+              const isStructuredObjectProp = !isGanttLinksProp && prop.type === 'object';
+
+              if (isGanttLinksProp) {
+                const links = normalizeGanttLinks(prop.value);
+                const count = links.length;
+                const badgeText =
+                  count === 1
+                    ? t('properties.ganttLinksSingle', '1 Gantt-Verbindung (im Gantt bearbeiten)')
+                    : t('properties.ganttLinksBadge', { count });
+                const summaryTitle = links
+                  .map((l) => `${l.target} (${l.type} ${l.offset >= 0 ? `+${l.offset}` : l.offset}d)`)
+                  .join(', ');
+                return (
+                  <div key={index} className="property-row property-row-readonly">
+                    <div className="property-key-cell">
+                      <span className="property-type-icon" style={{ padding: '0 6px' }}>
+                        <Link2 size={14} />
+                      </span>
+                      <span className="property-key-readonly" style={{ fontSize: '13px', fontWeight: 500 }}>
+                        {prop.key}
+                      </span>
+                    </div>
+                    <div className="property-value-cell">
+                      <span
+                        className="property-readonly-badge"
+                        title={summaryTitle || undefined}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '3px 9px',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          background: 'var(--bg-tertiary)',
+                          color: 'var(--text-secondary)',
+                          border: '1px solid var(--border-color)',
+                        }}
+                      >
+                        <Link2 size={12} />
+                        <span>{badgeText}</span>
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+
+              if (isStructuredObjectProp) {
+                return (
+                  <div key={index} className="property-row property-row-readonly">
+                    <div className="property-key-cell">
+                      <span className="property-type-icon" style={{ padding: '0 6px' }}>
+                        <List size={14} />
+                      </span>
+                      <span className="property-key-readonly" style={{ fontSize: '13px', fontWeight: 500 }}>
+                        {prop.key}
+                      </span>
+                    </div>
+                    <div className="property-value-cell">
+                      <span
+                        className="property-readonly-badge"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '3px 9px',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          background: 'var(--bg-tertiary)',
+                          color: 'var(--text-secondary)',
+                          border: '1px solid var(--border-color)',
+                        }}
+                      >
+                        <span>{t('properties.structuredReadonly', 'Strukturiertes YAML-Objekt (schreibgeschützt)')}</span>
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+
               const isTagProp =
                 prop.key.toLowerCase() === 'tags' || prop.key.toLowerCase() === 'tag';
               const listValues = Array.isArray(prop.value)

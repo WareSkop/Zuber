@@ -1,10 +1,54 @@
 import YAML from 'yaml';
-import type { AttachmentKind, ExternalLinkRef, FrontmatterProperty, NoteHeading, PropertyType } from './types';
+import type {
+  AttachmentKind,
+  ExternalLinkRef,
+  FrontmatterProperty,
+  GanttLink,
+  GanttLinkType,
+  NoteHeading,
+  PropertyType,
+} from './types';
+
+export type { GanttLink, GanttLinkType };
 
 const FRONTMATTER_REGEX = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return val !== null && typeof val === 'object' && !Array.isArray(val) && !(val instanceof Date);
+}
+
+function isObjectArray(val: unknown): boolean {
+  return Array.isArray(val) && val.some((item) => item !== null && typeof item === 'object' && !(item instanceof Date));
+}
+
+export function normalizeGanttLinks(raw: unknown): GanttLink[] {
+  if (!Array.isArray(raw)) return [];
+  const result: GanttLink[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const target = typeof rec.target === 'string' ? rec.target.trim() : '';
+    if (!target) continue;
+    const rawType = typeof rec.type === 'string' ? rec.type.trim().toUpperCase() : 'FS';
+    const type: GanttLinkType = rawType === 'SS' ? 'SS' : 'FS';
+    const defaultOffset = type === 'SS' ? 0 : 1;
+    let offset = defaultOffset;
+    if (rec.offset !== undefined && rec.offset !== null && rec.offset !== '') {
+      const parsedOffset = Number(rec.offset);
+      if (Number.isFinite(parsedOffset)) {
+        offset = Math.trunc(parsedOffset);
+      }
+    }
+    result.push({ target, type, offset });
+  }
+  return result;
+}
+
 export function inferPropertyType(key: string, value: unknown): PropertyType {
   const lowerKey = key.toLowerCase();
+  if (lowerKey === 'gantt_links') {
+    return 'object';
+  }
   if (lowerKey === 'sendtarget' || lowerKey === 'send-target' || lowerKey === 'send_target') {
     return 'checkbox';
   }
@@ -12,6 +56,9 @@ export function inferPropertyType(key: string, value: unknown): PropertyType {
     return 'list';
   }
   if (Array.isArray(value)) {
+    if (isObjectArray(value)) {
+      return 'object';
+    }
     return 'list';
   }
   if (typeof value === 'boolean') {
@@ -25,7 +72,7 @@ export function inferPropertyType(key: string, value: unknown): PropertyType {
       return 'date';
     }
   }
-  if (value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)) {
+  if (isPlainObject(value)) {
     return 'object';
   }
   if (lowerKey.includes('date') || lowerKey === 'created' || lowerKey === 'updated' || lowerKey === 'fällig' || lowerKey === 'datum') {
@@ -35,8 +82,15 @@ export function inferPropertyType(key: string, value: unknown): PropertyType {
 }
 
 export function normalizePropertyValue(key: string, value: unknown, type: PropertyType): unknown {
+  const lowerKey = key.toLowerCase();
+  if (lowerKey === 'gantt_links') {
+    return normalizeGanttLinks(value);
+  }
   if (type === 'list') {
     if (Array.isArray(value)) {
+      if (isObjectArray(value)) {
+        return value;
+      }
       return value.map((v) => String(v).trim()).filter(Boolean);
     }
     if (typeof value === 'string') {
@@ -64,7 +118,10 @@ export function normalizePropertyValue(key: string, value: unknown, type: Proper
     return value ? String(value) : '';
   }
   if (type === 'object') {
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    if (Array.isArray(value)) {
+      return value;
+    }
+    if (value !== null && typeof value === 'object') {
       return value;
     }
     return {};
@@ -461,12 +518,144 @@ function protectCodeBlocks(content: string): { text: string; restore: (s: string
 }
 
 /**
- * Refactors all matching wiki-links, embeds, markdown links/images, and HTML img tags
- * across a markdown document.
+ * Refactors a single target string stored inside frontmatter `gantt_links[].target`
+ * (supports both `[[Wiki-Links]]` and plain vault paths like `Ordner/Aufgabe A.md`).
+ */
+export function refactorGanttLinkTarget(rawTarget: string, mappings: RenameMapping[]): string {
+  if (!rawTarget || !mappings || mappings.length === 0) return rawTarget;
+
+  const trimmed = rawTarget.trim();
+  const wikiMatch = trimmed.match(/^\[\[([^\]|#\r\n]+)(#[^\]|\r\n]*)?(\|[^\]\r\n]*)?\]\]$/);
+  const isWiki = Boolean(wikiMatch);
+  let innerTarget = wikiMatch ? wikiMatch[1].trim() : trimmed;
+  const subpath = wikiMatch ? wikiMatch[2] || '' : '';
+  const alias = wikiMatch ? wikiMatch[3] || '' : '';
+
+  let wasUrlEncoded = false;
+  try {
+    const decoded = decodeURIComponent(innerTarget);
+    if (decoded !== innerTarget) {
+      wasUrlEncoded = true;
+      innerTarget = decoded;
+    }
+  } catch {}
+
+  let current = innerTarget.replace(/^\.?\//, '').replace(/\\/g, '/');
+  let changed = false;
+
+  for (const mapping of mappings) {
+    const oldPath = mapping.oldPath.replace(/^[/\\]+/, '').replace(/\\/g, '/');
+    const newPath = mapping.newPath.replace(/^[/\\]+/, '').replace(/\\/g, '/');
+    if (!oldPath || !newPath || oldPath === newPath) continue;
+
+    const isDir = Boolean(mapping.isDirectory);
+    const oldPrefix = oldPath.endsWith('/') ? oldPath : `${oldPath}/`;
+    const newPrefix = newPath.endsWith('/') ? newPath : `${newPath}/`;
+
+    const oldName = oldPath.split('/').pop() || '';
+    const newName = newPath.split('/').pop() || '';
+    const oldExt = oldName.includes('.') ? oldName.split('.').pop()?.toLowerCase() || '' : '';
+
+    const oldBaseNoExt = oldName.replace(/\.(md|canvas)$/i, '');
+    const newBaseNoExt = newName.replace(/\.(md|canvas)$/i, '');
+
+    const oldPathNoExt = oldPath.replace(/\.(md|canvas)$/i, '');
+    const newPathNoExt = newPath.replace(/\.(md|canvas)$/i, '');
+
+    let replaced: string | null = null;
+
+    if (isDir) {
+      if (current === oldPath) {
+        replaced = newPath;
+      } else if (current.startsWith(oldPrefix)) {
+        replaced = newPrefix + current.slice(oldPrefix.length);
+      }
+    } else {
+      if (current === oldPath) {
+        replaced = newPath;
+      } else if ((oldExt === 'md' || oldExt === 'canvas') && current === oldPathNoExt) {
+        replaced = newPathNoExt;
+      } else if (current.includes('/')) {
+        if (oldPath.endsWith('/' + current)) {
+          replaced = newPath;
+        } else if ((oldExt === 'md' || oldExt === 'canvas') && oldPathNoExt.endsWith('/' + current)) {
+          replaced = newPathNoExt;
+        }
+      } else {
+        if (current === oldName) {
+          replaced = newName;
+        } else if ((oldExt === 'md' || oldExt === 'canvas') && current === oldBaseNoExt) {
+          replaced = newBaseNoExt;
+        }
+      }
+    }
+
+    if (replaced !== null) {
+      current = replaced;
+      changed = true;
+    }
+  }
+
+  if (!changed) return rawTarget;
+
+  const finalTarget = wasUrlEncoded ? encodeURI(current) : current;
+  return isWiki ? `[[${finalTarget}${subpath}${alias}]]` : finalTarget;
+}
+
+/**
+ * Refactors all matching wiki-links, embeds, markdown links/images, HTML img tags,
+ * and frontmatter `gantt_links[].target` entries across a markdown document.
  */
 export function refactorMarkdownContent(content: string, mappings: RenameMapping[]): string {
   if (!mappings || mappings.length === 0) return content;
 
+  // Handle frontmatter gantt_links[].target (including plain paths without [[...]])
+  let workingContent = content;
+  const fmMatch = workingContent.match(FRONTMATTER_REGEX);
+  if (fmMatch) {
+    const yamlText = fmMatch[1];
+    try {
+      const parsed = YAML.parse(yamlText);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed.gantt_links)) {
+        let ganttModified = false;
+        for (const item of parsed.gantt_links) {
+          if (item && typeof item === 'object' && typeof item.target === 'string' && item.target.trim()) {
+            const nextTarget = refactorGanttLinkTarget(item.target, mappings);
+            if (nextTarget !== item.target) {
+              item.target = nextTarget;
+              ganttModified = true;
+            }
+          }
+        }
+        if (ganttModified) {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (k === 'gantt_links') continue;
+            if (typeof v === 'string' && v.includes('[[')) {
+              parsed[k] = refactorMarkdownBodyAndInline(v, mappings);
+            } else if (Array.isArray(v)) {
+              parsed[k] = v.map((entry) =>
+                typeof entry === 'string' && entry.includes('[[')
+                  ? refactorMarkdownBodyAndInline(entry, mappings)
+                  : entry
+              );
+            }
+          }
+          const newYaml = YAML.stringify(parsed, { lineWidth: 0 }).trimEnd();
+          const rest = workingContent.slice(fmMatch[0].length);
+          const trailingNewline = fmMatch[0].endsWith('\n') ? '\n' : '';
+          const refactoredRest = refactorMarkdownBodyAndInline(rest, mappings);
+          return `---\n${newYaml}\n---${trailingNewline}${refactoredRest}`;
+        }
+      }
+    } catch {
+      // Fall through to standard refactoring on malformed YAML
+    }
+  }
+
+  return refactorMarkdownBodyAndInline(workingContent, mappings);
+}
+
+function refactorMarkdownBodyAndInline(content: string, mappings: RenameMapping[]): string {
   // Protect code fences
   const { text: protectedContent, restore } = protectCodeBlocks(content);
 

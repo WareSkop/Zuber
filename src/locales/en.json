@@ -274,7 +274,10 @@
     "addTagPlaceholder": "+ Tag (Enter)...",
     "addValuePlaceholder": "+ Value (Enter)...",
     "emptyPlaceholder": "Empty",
-    "deleteTitle": "Delete property"
+    "deleteTitle": "Delete property",
+    "ganttLinksSingle": "1 Gantt link (edit in Gantt)",
+    "ganttLinksBadge": "{{count}} Gantt links (edit in Gantt)",
+    "structuredReadonly": "Structured YAML object (read-only)"
   },
   "rightSidebar": {
     "backlinks": "Backlinks",
@@ -401,6 +404,14 @@
     "pdfPlaceholderFolderDesc": "Vault folder path",
     "pdfPlaceholderPageDesc": "Current page",
     "pdfPlaceholderPagesDesc": "Total pages",
+    "ganttHeading": "Gantt & Progress",
+    "ganttDesc": "Bidirectionally synchronizes status and progress fields between Gantt views and Kanban boards.",
+    "ganttDoneKeywordsLabel": "\"Done\" status keywords (correspond to 100% progress)",
+    "ganttDoneKeywordsPlaceholder": "+ Keyword (Enter)...",
+    "ganttDoneKeywordsHint": "Matched case-insensitively. The first keyword is applied when progress reaches 100%.",
+    "ganttReopenFallbackLabel": "Fallback status when reopening (< 100%)",
+    "ganttReopenFallbackPlaceholder": "e.g. inWork or Open",
+    "ganttReopenFallbackHint": "Automatically applied when a completed task's progress is lowered below 100%.",
     "startupHeading": "Startup Note Behavior",
     "startupDesc": "Choose which note opens when launching Zuber:",
     "startupLast": "Open last active note (Recommended)",

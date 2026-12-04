@@ -1682,6 +1682,77 @@ Weitere Punkte folgen.`,
         fs.rmSync(compTmp, { recursive: true, force: true });
       }
     });
+
+    it('preserves structured gantt_links in YAML roundtrip and refactors gantt_links targets on rename/move', () => {
+      const ganttTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zuber-gantt-links-'));
+      try {
+        const svc = new VaultService(ganttTmp);
+        fs.mkdirSync(path.join(ganttTmp, 'Projekte'), { recursive: true });
+        fs.writeFileSync(path.join(ganttTmp, 'Aufgabe A.md'), '---\nstart: 2026-12-01\ndue: 2026-12-03\n---\n\n# A', 'utf-8');
+        fs.writeFileSync(path.join(ganttTmp, 'Projekte', 'Aufgabe B.md'), '---\nstart: 2026-12-02\ndue: 2026-12-05\n---\n\n# B', 'utf-8');
+
+        const rawC = `---
+start: 2026-12-04
+due: 2026-12-06
+progress: 40
+status: inWork
+gantt_links:
+  - target: "[[Aufgabe A]]"
+    type: FS
+    offset: 1
+  - target: "Projekte/Aufgabe B.md"
+    type: SS
+    offset: -2
+---
+
+# Aufgabe C
+`;
+        // 1. Lossless parse + serialize roundtrip (never [object Object])
+        const parsed = parseMarkdownWithFrontmatter(rawC);
+        expect(parsed.frontmatter.gantt_links).toEqual([
+          { target: '[[Aufgabe A]]', type: 'FS', offset: 1 },
+          { target: 'Projekte/Aufgabe B.md', type: 'SS', offset: -2 },
+        ]);
+        const ganttProp = parsed.properties.find((p) => p.key === 'gantt_links');
+        expect(ganttProp?.type).toBe('object');
+        expect(ganttProp?.value).toEqual([
+          { target: '[[Aufgabe A]]', type: 'FS', offset: 1 },
+          { target: 'Projekte/Aufgabe B.md', type: 'SS', offset: -2 },
+        ]);
+
+        const serialized = serializeMarkdownWithFrontmatter(parsed.properties, parsed.body);
+        expect(serialized).not.toContain('[object Object]');
+        const reparsed = parseMarkdownWithFrontmatter(serialized);
+        expect(reparsed.frontmatter.gantt_links).toEqual([
+          { target: '[[Aufgabe A]]', type: 'FS', offset: 1 },
+          { target: 'Projekte/Aufgabe B.md', type: 'SS', offset: -2 },
+        ]);
+
+        // 2. Rename Wiki-Link target note
+        fs.writeFileSync(path.join(ganttTmp, 'Aufgabe C.md'), rawC, 'utf-8');
+        svc.indexFile('Aufgabe A.md');
+        svc.indexFile('Projekte/Aufgabe B.md');
+        svc.indexFile('Aufgabe C.md');
+
+        svc.renameOrMove('Aufgabe A.md', 'Aufgabe A Neu.md');
+        const afterRenameA = svc.getNote('Aufgabe C.md');
+        expect(afterRenameA.frontmatter.gantt_links).toEqual([
+          { target: '[[Aufgabe A Neu]]', type: 'FS', offset: 1 },
+          { target: 'Projekte/Aufgabe B.md', type: 'SS', offset: -2 },
+        ]);
+        expect(afterRenameA.rawContent).not.toContain('[object Object]');
+
+        // 3. Move plain-path target note into another folder
+        svc.renameOrMove('Projekte/Aufgabe B.md', 'Archiv/Aufgabe B Final.md');
+        const afterMoveB = svc.getNote('Aufgabe C.md');
+        expect(afterMoveB.frontmatter.gantt_links).toEqual([
+          { target: '[[Aufgabe A Neu]]', type: 'FS', offset: 1 },
+          { target: 'Archiv/Aufgabe B Final.md', type: 'SS', offset: -2 },
+        ]);
+      } finally {
+        fs.rmSync(ganttTmp, { recursive: true, force: true });
+      }
+    });
   });
 });
 

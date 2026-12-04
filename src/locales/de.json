@@ -274,7 +274,10 @@
     "addTagPlaceholder": "+ Tag (Enter)...",
     "addValuePlaceholder": "+ Wert (Enter)...",
     "emptyPlaceholder": "Leer",
-    "deleteTitle": "Eigenschaft löschen"
+    "deleteTitle": "Eigenschaft löschen",
+    "ganttLinksSingle": "1 Gantt-Verbindung (im Gantt bearbeiten)",
+    "ganttLinksBadge": "{{count}} Gantt-Verbindungen (im Gantt bearbeiten)",
+    "structuredReadonly": "Strukturiertes YAML-Objekt (schreibgeschützt)"
   },
   "rightSidebar": {
     "backlinks": "Backlinks",
@@ -401,6 +404,14 @@
     "pdfPlaceholderFolderDesc": "Vault-Ordnerpfad",
     "pdfPlaceholderPageDesc": "Aktuelle Seite",
     "pdfPlaceholderPagesDesc": "Gesamtseitenzahl",
+    "ganttHeading": "Gantt & Fortschritt",
+    "ganttDesc": "Synchronisiert Status- und Fortschritts-Felder (progress) bidirektional zwischen Gantt-Ansicht und Kanban-Board.",
+    "ganttDoneKeywordsLabel": "„Erledigt“-Statuswörter (entsprechen 100 % Fortschritt)",
+    "ganttDoneKeywordsPlaceholder": "+ Statuswort (Enter)...",
+    "ganttDoneKeywordsHint": "Abgleich erfolgt ohne Berücksichtigung von Groß-/Kleinschreibung. Das erste Wort wird beim Setzen von 100 % verwendet.",
+    "ganttReopenFallbackLabel": "Rückfall-Status beim Wiederöffnen (< 100 %)",
+    "ganttReopenFallbackPlaceholder": "z. B. inWork oder Offen",
+    "ganttReopenFallbackHint": "Wird automatisch gesetzt, wenn der Fortschritt einer erledigten Aufgabe wieder unter 100 % gesenkt wird.",
     "startupHeading": "Startverhalten / Startup Note",
     "startupDesc": "Wähle, welche Notiz beim Start von Zuber geöffnet werden soll:",
     "startupLast": "Letzte geöffnete Notiz öffnen (Standard & Empfohlen)",

@@ -84,6 +84,11 @@ import {
   savePdfExportSettings,
   type PdfExportSettings,
 } from '../utils/pdfExport';
+import {
+  getGanttStatusSettings,
+  saveGanttStatusSettings,
+  type GanttStatusSettings,
+} from '../base/ganttStatusSync';
 
 export type SettingsTab = 'appearance' | 'editor' | 'security' | 'servers' | 'sync' | 'git' | 'email' | 'ai' | 'logs';
 
@@ -311,6 +316,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // PDF Export (Header & Footer) settings state
   const [pdfExportSettings, setPdfExportSettingsState] = useState<PdfExportSettings>(getPdfExportSettings);
+
+  // Gantt & Progress settings state
+  const [ganttSettings, setGanttSettingsState] = useState<GanttStatusSettings>(getGanttStatusSettings);
+  const [ganttKeywordInput, setGanttKeywordInput] = useState('');
+
+  const updateGanttSettings = (nextSettings: GanttStatusSettings) => {
+    const saved = saveGanttStatusSettings(nextSettings);
+    setGanttSettingsState(saved);
+  };
+
+  const handleAddGanttDoneKeyword = (raw: string) => {
+    const cleaned = raw.trim();
+    if (!cleaned) return;
+    const exists = ganttSettings.doneStatusKeywords.some(
+      (kw) => kw.toLowerCase() === cleaned.toLowerCase()
+    );
+    if (!exists) {
+      updateGanttSettings({
+        ...ganttSettings,
+        doneStatusKeywords: [...ganttSettings.doneStatusKeywords, cleaned],
+      });
+    }
+    setGanttKeywordInput('');
+  };
+
+  const handleRemoveGanttDoneKeyword = (keyword: string) => {
+    updateGanttSettings({
+      ...ganttSettings,
+      doneStatusKeywords: ganttSettings.doneStatusKeywords.filter(
+        (kw) => kw.toLowerCase() !== keyword.toLowerCase()
+      ),
+    });
+  };
 
   const updatePdfExportSettings = (patch: Partial<PdfExportSettings>) => {
     const next = savePdfExportSettings(patch);
@@ -1664,6 +1702,149 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <code>{'{{folder}}'}</code> ({t('settings.pdfPlaceholderFolderDesc')}),{' '}
                   <code>{'{{page}}'}</code> ({t('settings.pdfPlaceholderPageDesc')}),{' '}
                   <code>{'{{pages}}'}</code> ({t('settings.pdfPlaceholderPagesDesc')}).
+                </div>
+              </div>
+
+              {/* Gantt & Progress */}
+              <div
+                style={{
+                  background: 'var(--bg-secondary)',
+                  padding: '16px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--border-color)',
+                  marginBottom: '20px',
+                }}
+              >
+                <h4 style={{ margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Calendar size={18} style={{ color: 'var(--accent-primary)' }} />
+                  <span>{t('settings.ganttHeading')}</span>
+                </h4>
+                <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: 'var(--text-muted)' }}>
+                  {t('settings.ganttDesc')}
+                </p>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 500, marginBottom: '6px' }}>
+                      {t('settings.ganttDoneKeywordsLabel')}
+                    </label>
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '6px 8px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border-color)',
+                        background: 'var(--bg-primary)',
+                        maxWidth: '460px',
+                      }}
+                    >
+                      {ganttSettings.doneStatusKeywords.map((kw) => (
+                        <span
+                          key={kw}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            fontSize: '12px',
+                            background: 'var(--bg-tertiary)',
+                            color: 'var(--text-primary)',
+                            border: '1px solid var(--border-color)',
+                          }}
+                        >
+                          <span>{kw}</span>
+                          <button
+                            type="button"
+                            aria-label={`${kw} entfernen`}
+                            onClick={() => handleRemoveGanttDoneKeyword(kw)}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              color: 'var(--text-muted)',
+                              cursor: 'pointer',
+                              padding: 0,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                            }}
+                          >
+                            <X size={12} />
+                          </button>
+                        </span>
+                      ))}
+                      <input
+                        type="text"
+                        value={ganttKeywordInput}
+                        placeholder={t('settings.ganttDoneKeywordsPlaceholder')}
+                        onChange={(e) => setGanttKeywordInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ',') {
+                            e.preventDefault();
+                            handleAddGanttDoneKeyword(ganttKeywordInput);
+                          } else if (
+                            e.key === 'Backspace' &&
+                            !ganttKeywordInput &&
+                            ganttSettings.doneStatusKeywords.length > 0
+                          ) {
+                            handleRemoveGanttDoneKeyword(
+                              ganttSettings.doneStatusKeywords[ganttSettings.doneStatusKeywords.length - 1]
+                            );
+                          }
+                        }}
+                        onBlur={() => {
+                          if (ganttKeywordInput.trim()) {
+                            handleAddGanttDoneKeyword(ganttKeywordInput);
+                          }
+                        }}
+                        style={{
+                          flex: 1,
+                          minWidth: '120px',
+                          border: 'none',
+                          outline: 'none',
+                          background: 'transparent',
+                          color: 'var(--text-primary)',
+                          fontSize: '12.5px',
+                          padding: '2px 4px',
+                        }}
+                      />
+                    </div>
+                    <span style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                      {t('settings.ganttDoneKeywordsHint')}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 500, marginBottom: '6px' }}>
+                      {t('settings.ganttReopenFallbackLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      value={ganttSettings.reopenFallbackStatus}
+                      placeholder={t('settings.ganttReopenFallbackPlaceholder')}
+                      onChange={(e) =>
+                        updateGanttSettings({
+                          ...ganttSettings,
+                          reopenFallbackStatus: e.target.value,
+                        })
+                      }
+                      style={{
+                        width: '100%',
+                        maxWidth: '280px',
+                        padding: '7px 10px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border-color)',
+                        background: 'var(--bg-primary)',
+                        color: 'var(--text-primary)',
+                        fontSize: '13px',
+                      }}
+                    />
+                    <span style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                      {t('settings.ganttReopenFallbackHint')}
+                    </span>
+                  </div>
                 </div>
               </div>
 

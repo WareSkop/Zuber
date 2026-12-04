@@ -31,14 +31,27 @@ export interface FileNode {
 Frontmatter wird zwischen Backend und Frontend sowohl als typisierte Liste (`properties`) als auch als rohes Schlüssel-Wert-Objekt (`frontmatter`) übertragen. Im UI wird **ausschließlich** `properties` über den [`PropertiesEditor`](../src/components/PropertiesEditor.tsx) gerendert (kein YAML-Quellcode im Editor).
 
 ```ts
-export type PropertyType = 'text' | 'number' | 'checkbox' | 'date' | 'list' | 'tags';
+export type PropertyType = 'text' | 'number' | 'checkbox' | 'date' | 'list' | 'object';
+
+export type GanttLinkType = 'FS' | 'SS';
+
+export interface GanttLink {
+  target: string;      // z. B. "[[Aufgabe A]]" oder "Ordner/Aufgabe A.md"
+  type: GanttLinkType; // FS = Ende→Start, SS = Start→Start
+  offset: number;      // Kalendertage (ganzzahlig, erlaubt auch negative Werte z. B. -2)
+}
 
 export interface FrontmatterProperty {
-  key: string;                // YAML-Schlüssel (z.B. "tags", "aliases", "status", "created")
+  key: string;                // YAML-Schlüssel (z.B. "tags", "aliases", "status", "created", "gantt_links")
   type: PropertyType;         // Bestimmt das Eingabe-Widget in PropertiesEditor.tsx
-  value: string | number | boolean | string[] | null;
+  value: unknown;
 }
 ```
+
+**Strukturierte `gantt_links` & Schutz im `PropertiesEditor`:**
+- `parseMarkdownWithFrontmatter` und `serializeMarkdownWithFrontmatter` in [`shared/markdownUtils.ts`](../shared/markdownUtils.ts) parsen und serialisieren Arrays aus strukturierten Objekten (insbesondere `gantt_links`) verlustfrei über `type: 'object'` und `normalizeGanttLinks()` (niemals `[object Object]`).
+- `PropertiesEditor.tsx` rendert `gantt_links` kompakt als schreibgeschütztes Badge (z. B. `🔗 2 Gantt-Verbindungen (im Gantt bearbeiten)`) und schützt das Feld bei Änderungen anderer Eigenschaften.
+- `refactorMarkdownContent` / `refactorGanttLinkTarget` aktualisieren beim Umbenennen oder Verschieben einer Notiz (`VaultService.renameOrMove` / `moveBatch`) automatisch auch Wiki-Links und direkte Pfade in `frontmatter.gantt_links[].target`.
 
 **Automatische Typ-Erkennung beim Parsen ([`inferPropertyType`](../shared/markdownUtils.ts)):**
 - Schlüssel `sendtarget` / `send-target` / `send_target` $\rightarrow$ `'checkbox'`
@@ -75,13 +88,20 @@ export interface BaseGroupBy {
   property: string;
 }
 
+export type GanttZoomLevel = 'day' | 'week' | 'month';
+
+export interface BaseGanttConfig {
+  zoom?: GanttZoomLevel;
+}
+
 export interface BaseViewConfig {
-  type: 'table' | 'cards' | 'list';
+  type: 'table' | 'cards' | 'board' | 'list' | 'gantt';
   name?: string;
   order?: string[];
   groupBy?: BaseGroupBy;
   sort?: BaseSortRule[];
   limit?: number;
+  gantt?: BaseGanttConfig;
 }
 
 export interface BaseDefinition {

@@ -1,6 +1,14 @@
 export type PropertyType = 'text' | 'list' | 'number' | 'checkbox' | 'date' | 'object';
 export type AttachmentKind = 'markdown' | 'canvas' | 'base' | 'image' | 'pdf' | 'audio' | 'video' | 'other';
 
+export type GanttLinkType = 'FS' | 'SS';
+
+export interface GanttLink {
+  target: string;      // e.g. "[[Aufgabe A]]" or "Ordner/Aufgabe A.md"
+  type: GanttLinkType; // FS = Finish→Start, SS = Start→Start
+  offset: number;      // Calendar days (integer, allows negative values e.g. -2)
+}
+
 export interface FrontmatterProperty {
   key: string;
   value: unknown;
@@ -292,8 +300,14 @@ export type BoardCardWidth = 'compact' | 'standard' | 'wide' | 'dynamic';
 
 export type BoardCardColor = 'default' | 'red' | 'green' | 'yellow' | 'blue' | 'orange';
 
+export type GanttZoomLevel = 'day' | 'week' | 'month';
+
+export interface BaseGanttConfig {
+  zoom?: GanttZoomLevel;
+}
+
 export interface BaseViewConfig {
-  type: 'table' | 'cards' | 'board' | 'list' | string;
+  type: 'table' | 'cards' | 'board' | 'list' | 'gantt' | string;
   name?: string;
   limit?: number;
   columnLimit?: number;
@@ -307,6 +321,7 @@ export interface BaseViewConfig {
   swimlanes?: BaseBoardSwimlaneConfig;
   sort?: BaseSortRule[];
   summaries?: Record<string, string>;
+  gantt?: BaseGanttConfig;
 }
 
 export interface BaseDefinition {
