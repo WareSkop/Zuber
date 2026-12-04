@@ -1833,6 +1833,10 @@ code {
   text-indent: -1.1em;
 }
 
+.cm-line.cm-lp-bullet-line > * {
+  text-indent: 0;
+}
+
 .cm-lp-bullet-widget {
   display: inline-block;
   width: 1.1em;
