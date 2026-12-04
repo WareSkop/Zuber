@@ -1362,3 +1362,22 @@ Bei geöffneter Rechercheansicht (`isResearchOpen === true`) werden externe `htt
 - **On-Demand Excerpt-Generierung in `PropertiesEditor.tsx`:**
   - Ist KI serverseitig aktiviert (`aiEnabled`), erscheint direkt neben der `excerpt`-Frontmatter-Zeile ein kompakter `RefreshCw`-Button zum sofortigen Neu-Generieren sowie im Footer des Eigenschaften-Panels ein **„Generate AI Excerpt“**-Button, solange noch kein `excerpt` vorhanden ist.
   - Vor dem Server-Aufruf (`POST /api/ai/generate-excerpt`) speichert `App.tsx` ausstehende ungespeicherte Änderungen automatisch, damit die KI stets den aktuellen Notiztext zusammenfasst.
+
+
+---
+
+## 43. Interaktive Gantt-Ansicht in `.base` (`BaseGanttView.tsx`, `GanttTaskModal.tsx`, `ganttEngine.ts`, `ganttStatusSync.ts`)
+
+- **Ansichtstyp `gantt` (`BaseEditor.tsx`, `BaseToolbar.tsx`, `BaseEmbedWidget.tsx`):**
+  - Neben Tabelle, Karten und Kanban-Board steht in `.base`-Dateien und `![[Datei.base]]`-Embeds die Ansicht **Gantt** (`type: 'gantt'`) mit persistiertem Zoom (`gantt.zoom: 'day' | 'week' | 'month'`) zur Verfügung.
+  - Arbeitet ausschließlich auf den gefilterten Notizen der aktiven `.base`-Ansicht (vollständig offline-fähig über den IndexedDB-/Frontend-Cache).
+- **Zeitachse, Balken, Fortschritt & Ungeplant-Leiste (`BaseGanttView.tsx`):**
+  - Sticky Aufgaben-Spalte links (auf `< 768px` kompakt), horizontal scrollbarer Zeitstrahl rechts (`data-swipe-ignore="true"`, Header-only Swipe-Schutz in `App.tsx` via `isInsideHorizontalScrollContainer`), Wochenend-Schattierung (Sa/So), vertikale Heute-Linie (`Heute`-Button) sowie einklappbare Leiste **„Ungeplant (N)“** zum sofortigen Einplanen (`start = heute`, `due = morgen`).
+  - Balken visualisieren `progress` (`0–100%`) als Füllbalken inkl. Prozentanzeige, unterstützen `duration === 0` als Meilenstein-Raute und respektieren optionale Frontmatter-Farben (`cardColor` / `color`).
+- **Normal-Drag vs. `Ctrl`-Kaskade, Touch-Anker, SVG-Linien & Undo:**
+  - **Normal-Drag / Resize (Kaskade Aus):** Verschiebt/skaliert ausschließlich den aktuellen Balken und aktualisiert betroffene `gantt_links[].offset`-Werte (inkl. negativer Offsets wie `-2`) über `recalculateOffsetsAfterSingleMove()`, ohne Nachfolger zu verschieben.
+  - **`Ctrl + Drag` / `Ctrl + Resize` (oder Toolbar-Toggle `Kaskade: An` für Touch):** Berechnet in Echtzeit eine Live-Vorschau (`computeCascadeShift()` mit strikter `max()`-Regel vorwärts & rückwärts sowie Zyklenschutz), speichert alle betroffenen Notizen sequenziell und löst bei `> 1` geänderten Dateien einen einzelnen gebündelten Git-Commit (`auto: gantt cascade shift`) aus.
+  - **Abhängigkeiten & Touch-Ergonomie:** Linke (`SS`) und rechte (`FS`) Ankerpunkte (unter `@media (pointer: coarse)` vergrößert auf `>= 18×18px` sichtbar mit `40×40px` Touch-Hitbox) erlauben das Ziehen neuer Verbindungen inkl. Zyklenschutz (`getReachableDescendants`). SVG-Pfeile markieren negative Offsets/Überlappungen in Warnfarbe mit `-Nd`-Badge und öffnen per Klick ein Inline-Popover zum Bearbeiten/Löschen.
+  - **Undo (`↶ Rückgängig` / `Ctrl+Z`):** In-Memory Undo-Stack (max. 20 Schritte) stellt bei Klick oder `Ctrl+Z` den vorherigen Frontmatter-Zustand aller betroffenen Dateien einer Operation sofort wieder her.
+- **Detail-Popup / Mobile `<BottomSheet>` (`GanttTaskModal.tsx`) & Status↔Progress-Sync (`ganttStatusSync.ts`):**
+  - Klick/Tap auf einen Balken öffnet auf Desktop ein Modal und auf `< 768px` ein `<BottomSheet>` mit „Notiz öffnen ↗“, gekoppelten Datums-/Dauer-Feldern (`due - start`), optionaler Kaskade beim Speichern, Fortschritts-Slider (`0–100%` mit bidirektionalem `applyProgressChange`-Sync gegen `zuber_gantt_settings`) sowie einer strikt auf die gefilterten `.base`-Notizen begrenzten, zyklenfreien Vorgänger-Auswahl (`SearchableSelect`).

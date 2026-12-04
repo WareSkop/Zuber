@@ -42,6 +42,7 @@ import { BaseBoardConfigModal, type BoardNewNoteOptions } from './base/BaseBoard
 import { BaseTableView } from './base/BaseTableView';
 import { BaseCardsView } from './base/BaseCardsView';
 import { BaseBoardView } from './base/BaseBoardView';
+import { BaseGanttView } from './base/BaseGanttView';
 import { useTranslation } from '../i18n';
 import { api } from '../api';
 import { instantiateBoardNoteTemplate } from '../utils/noteTemplateUtils';
@@ -237,7 +238,7 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
   // ----------------------------------------------------
   // Handlers for Views (Add, Rename, Duplicate, Delete)
   // ----------------------------------------------------
-  const handleAddView = (name: string, type: 'table' | 'cards' | 'board') => {
+  const handleAddView = (name: string, type: 'table' | 'cards' | 'board' | 'gantt') => {
     const newViewObj: any = {
       type,
       name,
@@ -249,6 +250,8 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
         columns: ['Open', 'inWork', 'Waiting', 'Finish'],
       };
       newViewObj.columnLimit = 10;
+    } else if (type === 'gantt') {
+      newViewObj.gantt = { zoom: 'day' };
     }
     const newViews = [
       ...config.views,
@@ -295,7 +298,7 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
     setActiveViewIndex(Math.max(0, idx - 1));
   };
 
-  const handleSwitchViewType = (idx: number, newType: 'table' | 'cards' | 'board') => {
+  const handleSwitchViewType = (idx: number, newType: 'table' | 'cards' | 'board' | 'gantt') => {
     const newViews = config.views.map((v, i) => {
       if (i !== idx) return v;
       const updated: any = { ...v, type: newType };
@@ -307,6 +310,8 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
         if (!updated.columnLimit) {
           updated.columnLimit = 10;
         }
+      } else if (newType === 'gantt' && !updated.gantt) {
+        updated.gantt = { zoom: 'day' };
       }
       return updated;
     });
@@ -977,6 +982,15 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
               </button>
             )}
           </div>
+        ) : activeView.type === 'gantt' ? (
+          /* Gantt View */
+          <BaseGanttView
+            queryResult={queryResult}
+            view={activeView}
+            onSelectNote={onSelectNote}
+            onCellChange={onCellChange}
+            onUpdateConfig={handleUpdateActiveViewConfig}
+          />
         ) : activeView.type === 'board' ? (
           /* Kanban Board View */
           <BaseBoardView

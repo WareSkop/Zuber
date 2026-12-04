@@ -550,7 +550,13 @@ export const App: React.FC = () => {
         activeNote?.path.endsWith('.canvas') ||
           target?.closest('.canvas-editor-wrapper, .react-flow')
       );
-      const allowSwipeOpen = !startedInSwipeIgnore && (!isCanvasView || startedInHeader);
+      const isInsideHorizontalScrollContainer = Boolean(
+        target?.closest('.base-gantt-view, .base-board-view, .base-table-wrapper')
+      );
+      const allowSwipeOpen =
+        !startedInSwipeIgnore &&
+        (!isCanvasView || startedInHeader) &&
+        (!isInsideHorizontalScrollContainer || startedInHeader);
 
       touchStartRef.current = {
         x: e.touches[0].clientX,

@@ -21,6 +21,7 @@ import {
 import { BaseTableView } from './BaseTableView';
 import { BaseCardsView } from './BaseCardsView';
 import { BaseBoardView } from './BaseBoardView';
+import { BaseGanttView } from './BaseGanttView';
 
 export interface BaseEmbedWidgetProps {
   basePath: string;
@@ -321,7 +322,7 @@ export const BaseEmbedWidget: React.FC<BaseEmbedWidgetProps> = ({
                     title={v.name}
                   >
                     <ViewIcon size={12} />
-                    <span>{v.name || (v.type === 'board' ? 'Board' : v.type === 'cards' ? 'Cards' : 'Table')}</span>
+                    <span>{v.name || (v.type === 'board' ? 'Board' : v.type === 'cards' ? 'Cards' : v.type === 'gantt' ? 'Gantt' : 'Table')}</span>
                   </button>
                 );
               })}
@@ -370,6 +371,15 @@ export const BaseEmbedWidget: React.FC<BaseEmbedWidgetProps> = ({
             <Database size={24} className="empty-icon" />
             <p>{t('base.noRecordsFound') || 'Keine passenden Notizen gefunden.'}</p>
           </div>
+        ) : activeView.type === 'gantt' ? (
+          <BaseGanttView
+            queryResult={queryResult}
+            view={activeView}
+            onSelectNote={onOpenNote}
+            onCellChange={handleCellChange}
+            readOnly={readOnly}
+            onUpdateConfig={handleUpdateViewConfig}
+          />
         ) : activeView.type === 'board' ? (
           <BaseBoardView
             queryResult={queryResult}

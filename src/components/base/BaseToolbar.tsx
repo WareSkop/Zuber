@@ -3,6 +3,7 @@ import {
   Table as TableIcon,
   LayoutGrid,
   Kanban,
+  CalendarRange,
   Plus,
   MoreVertical,
   Filter,
@@ -26,11 +27,11 @@ export interface BaseToolbarProps {
   config: BaseConfig;
   activeViewIndex: number;
   onSelectView: (index: number) => void;
-  onAddView: (name: string, type: 'table' | 'cards' | 'board') => void;
+  onAddView: (name: string, type: 'table' | 'cards' | 'board' | 'gantt') => void;
   onRenameView: (index: number, newName: string) => void;
   onDuplicateView: (index: number) => void;
   onDeleteView: (index: number) => void;
-  onSwitchViewType?: (index: number, newType: 'table' | 'cards' | 'board') => void;
+  onSwitchViewType?: (index: number, newType: 'table' | 'cards' | 'board' | 'gantt') => void;
   activeFilterCount: number;
   isFilterPopoverOpen: boolean;
   onToggleFilterPopover: () => void;
@@ -69,7 +70,7 @@ export const BaseToolbar: React.FC<BaseToolbarProps> = ({
   // New View popover state
   const [isAddViewOpen, setIsAddViewOpen] = useState(false);
   const [newViewName, setNewViewName] = useState('');
-  const [newViewType, setNewViewType] = useState<'table' | 'cards' | 'board'>('table');
+  const [newViewType, setNewViewType] = useState<'table' | 'cards' | 'board' | 'gantt'>('table');
 
   // Tab menu dropdown state
   const [tabMenuIndex, setTabMenuIndex] = useState<number | null>(null);
@@ -149,7 +150,9 @@ export const BaseToolbar: React.FC<BaseToolbarProps> = ({
   };
 
   const ActiveViewIcon =
-    activeView?.type === 'board'
+    activeView?.type === 'gantt'
+      ? CalendarRange
+      : activeView?.type === 'board'
       ? Kanban
       : activeView?.type === 'cards'
       ? LayoutGrid
@@ -175,7 +178,14 @@ export const BaseToolbar: React.FC<BaseToolbarProps> = ({
         <div className="base-view-tabs">
           {config.views.map((v, idx) => {
             const isTabActive = idx === activeViewIndex;
-            const IconComponent = v.type === 'board' ? Kanban : v.type === 'cards' ? LayoutGrid : TableIcon;
+            const IconComponent =
+              v.type === 'gantt'
+                ? CalendarRange
+                : v.type === 'board'
+                  ? Kanban
+                  : v.type === 'cards'
+                    ? LayoutGrid
+                    : TableIcon;
             const isRenaming = editingTabNameIndex === idx;
 
             return (
@@ -271,6 +281,19 @@ export const BaseToolbar: React.FC<BaseToolbarProps> = ({
                       >
                         <Kanban size={13} />
                         <span>{t('base.switchToBoard') || 'Zu Boardansicht wechseln'}</span>
+                      </button>
+                    )}
+                    {v.type !== 'gantt' && (
+                      <button
+                        type="button"
+                        className="base-dropdown-item"
+                        onClick={() => {
+                          setTabMenuIndex(null);
+                          onSwitchViewType?.(idx, 'gantt');
+                        }}
+                      >
+                        <CalendarRange size={13} />
+                        <span>{t('base.switchToGantt') || 'Zu Gantt-Ansicht wechseln'}</span>
                       </button>
                     )}
 
@@ -372,6 +395,14 @@ export const BaseToolbar: React.FC<BaseToolbarProps> = ({
                     >
                       <Kanban size={14} />
                       <span>{t('base.typeBoard') || 'Board'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`type-btn ${newViewType === 'gantt' ? 'active' : ''}`}
+                      onClick={() => setNewViewType('gantt')}
+                    >
+                      <CalendarRange size={14} />
+                      <span>{t('base.typeGantt') || 'Gantt'}</span>
                     </button>
                   </div>
                 </div>
@@ -634,7 +665,13 @@ export const BaseToolbar: React.FC<BaseToolbarProps> = ({
             {config.views.map((v, idx) => {
               const isTabActive = idx === activeViewIndex;
               const IconComponent =
-                v.type === 'board' ? Kanban : v.type === 'cards' ? LayoutGrid : TableIcon;
+                v.type === 'gantt'
+                  ? CalendarRange
+                  : v.type === 'board'
+                    ? Kanban
+                    : v.type === 'cards'
+                      ? LayoutGrid
+                      : TableIcon;
               const isRenaming = editingTabNameIndex === idx;
 
               if (isRenaming) {
@@ -745,6 +782,19 @@ export const BaseToolbar: React.FC<BaseToolbarProps> = ({
                   <span>{t('base.switchToBoard') || 'Zu Boardansicht wechseln'}</span>
                 </button>
               )}
+              {v.type !== 'gantt' && (
+                <button
+                  type="button"
+                  className="bottom-sheet-action-btn"
+                  onClick={() => {
+                    setTabMenuIndex(null);
+                    onSwitchViewType?.(idx, 'gantt');
+                  }}
+                >
+                  <CalendarRange size={16} />
+                  <span>{t('base.switchToGantt') || 'Zu Gantt-Ansicht wechseln'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="bottom-sheet-action-btn"
@@ -826,6 +876,14 @@ export const BaseToolbar: React.FC<BaseToolbarProps> = ({
                 >
                   <Kanban size={15} />
                   <span>{t('base.typeBoard') || 'Board'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`type-btn ${newViewType === 'gantt' ? 'active' : ''}`}
+                  onClick={() => setNewViewType('gantt')}
+                >
+                  <CalendarRange size={15} />
+                  <span>{t('base.typeGantt') || 'Gantt'}</span>
                 </button>
               </div>
             </div>

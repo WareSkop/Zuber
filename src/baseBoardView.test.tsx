@@ -410,7 +410,7 @@ views:
     });
 
     const typeButtons = container.querySelectorAll('.add-view-types .type-btn');
-    expect(typeButtons.length).toBe(3); // Table, Cards, Board
+    expect(typeButtons.length).toBe(4); // Table, Cards, Board, Gantt
 
     // Click 3rd button (Board)
     await act(async () => {
