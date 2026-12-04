@@ -12,6 +12,13 @@ const DEMO_CONFIG_PATH = path.join(os.tmpdir(), 'zuber-manual-demo-config.json')
 const PORT = 3499;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 const ONLY_NEW = process.argv.includes('--only-new');
+const ONLY_GANTT = process.argv.includes('--only-gantt');
+
+function isoDateOffset(offsetDays) {
+  const now = new Date();
+  const utc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
+  return new Date(utc).toISOString().slice(0, 10);
+}
 
 function ensureCleanDir(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
@@ -834,6 +841,122 @@ Reverse-proxy hardening notes opened via **Favorites** to verify additive File T
 `
   );
 
+  // Gantt Demo Folder & Tasks (anchored dynamically around today)
+  writeFile(
+    'Gantt-Demo/Kickoff Milestone.md',
+    `---
+start: ${isoDateOffset(-2)}
+due: ${isoDateOffset(-2)}
+progress: 100
+status: done
+cardColor: green
+---
+
+# Kickoff Milestone
+
+Project scope and architecture sign-off.
+`
+  );
+
+  writeFile(
+    'Gantt-Demo/Backend API.md',
+    `---
+start: ${isoDateOffset(-1)}
+due: ${isoDateOffset(3)}
+progress: 70
+status: inWork
+cardColor: blue
+gantt_links:
+  - target: "[[Kickoff Milestone]]"
+    type: FS
+    offset: 1
+---
+
+# Backend API
+
+Implement scheduling endpoints and frontmatter link refactoring.
+`
+  );
+
+  writeFile(
+    'Gantt-Demo/Frontend UI.md',
+    `---
+start: ${isoDateOffset(1)}
+due: ${isoDateOffset(6)}
+progress: 40
+status: inWork
+cardColor: orange
+gantt_links:
+  - target: "[[Backend API]]"
+    type: FS
+    offset: -2
+---
+
+# Frontend UI
+
+Build interactive Gantt timeline, touch-locked drag/resize, and unified modal.
+`
+  );
+
+  writeFile(
+    'Gantt-Demo/QA & Release.md',
+    `---
+start: ${isoDateOffset(7)}
+due: ${isoDateOffset(9)}
+progress: 0
+status: Open
+cardColor: yellow
+gantt_links:
+  - target: "[[Frontend UI]]"
+    type: FS
+    offset: 1
+---
+
+# QA & Release
+
+Run Vitest suite, verify mobile touch gestures, and publish Docker release.
+`
+  );
+
+  writeFile(
+    'Gantt-Demo/Backlog Docs.md',
+    `---
+status: Open
+---
+
+# Backlog Docs
+
+Unscheduled task ready to be inserted via the Task + button or empty-area right-click.
+`
+  );
+
+  writeFile(
+    'Gantt-Roadmap.base',
+    `filters:
+  and:
+    - file.ext == "md"
+    - file.inFolder("Gantt-Demo")
+views:
+  - type: gantt
+    name: Roadmap
+    gantt:
+      zoom: day
+      rowOrder:
+        - Gantt-Demo/Kickoff Milestone.md
+        - Gantt-Demo/Backend API.md
+        - Gantt-Demo/Frontend UI.md
+        - Gantt-Demo/QA & Release.md
+  - type: board
+    name: Kanban
+    groupBy:
+      property: status
+      columns:
+        - Open
+        - inWork
+        - done
+`
+  );
+
   git('add -A');
   git('commit -m "feat: add demo bases, templates, canvas, and interconnected notes"');
   console.log('[DemoVault] Ready with Git history.');
@@ -1171,10 +1294,58 @@ async function run() {
       await capture(page, '30-sidebar-external-links-and-reveal.png');
     };
 
+    const captureGanttScreenshots = async () => {
+      // 31. 31-gantt-timeline.png (Desktop Gantt view with bars, milestone, progress, colors & warning edge)
+      await openFileFromTree(page, 'Gantt-Roadmap');
+      await page.waitForSelector('.base-gantt-view', { timeout: 8000 });
+      await page.waitForSelector('.gantt-bar', { timeout: 6000 });
+      await page.waitForTimeout(500);
+      await capture(page, '31-gantt-timeline.png');
+
+      // 32. 32-gantt-task-modal.png (Unified GanttTaskModal open on Frontend UI)
+      await page.locator('.gantt-sidebar-row', { hasText: 'Frontend UI' }).first().click();
+      await page.waitForSelector('.gantt-task-modal', { timeout: 5000 });
+      await page.waitForTimeout(350);
+      await capture(page, '32-gantt-task-modal.png');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(200);
+
+      // 33. 33-mobile-gantt-view.png (Mobile 390x844 Gantt view with collapsed sidebar & full-width timeline)
+      const ganttMobileContext = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        deviceScaleFactor: 2,
+        isMobile: true,
+        hasTouch: true,
+      });
+      await ganttMobileContext.addInitScript(() => {
+        localStorage.setItem('zuber_language', 'en');
+        Object.defineProperty(navigator, 'onLine', { get: () => true });
+      });
+      const ganttMobilePage = await ganttMobileContext.newPage();
+      await ganttMobilePage.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await ganttMobilePage.waitForSelector('.mobile-bottom-nav', { timeout: 10000 });
+      await ganttMobilePage.waitForTimeout(400);
+      await ganttMobilePage.locator('.mobile-bottom-nav-btn').first().click();
+      await ganttMobilePage.waitForTimeout(400);
+      await ganttMobilePage.locator('.tree-item', { hasText: 'Gantt-Roadmap' }).first().click();
+      await ganttMobilePage.waitForSelector('.base-gantt-view .gantt-bar', { timeout: 8000 });
+      await ganttMobilePage.waitForTimeout(500);
+      await capture(ganttMobilePage, '33-mobile-gantt-view.png');
+      await ganttMobileContext.close();
+    };
+
+    if (ONLY_GANTT) {
+      await captureGanttScreenshots();
+      await context.close();
+      console.log('[Done] Gantt screenshots (31, 32, 33) captured successfully.');
+      return;
+    }
+
     if (ONLY_NEW) {
       await captureNewAndRefreshedDesktop();
+      await captureGanttScreenshots();
       await context.close();
-      console.log('[Done] New & refreshed screenshots (18, 28, 29, 30) captured successfully.');
+      console.log('[Done] New & refreshed screenshots (18, 28, 29, 30, 31, 32, 33) captured successfully.');
       return;
     }
 
