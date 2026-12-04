@@ -158,17 +158,38 @@ describe('BaseGanttView & GanttTaskModal', () => {
     const undoBtn = container.querySelector('.gantt-undo-btn') as HTMLButtonElement;
     expect(undoBtn.disabled).toBe(true);
 
-    // Expand Unscheduled bar and schedule the unscheduled note
-    const unscheduledToggle = container.querySelector('.gantt-unscheduled-toggle') as HTMLButtonElement;
-    expect(unscheduledToggle).toBeTruthy();
+    // Bottom unscheduled bar is removed
+    expect(container.querySelector('.gantt-unscheduled-bar')).toBeNull();
+
+    // Right-clicking in the empty timeline area opens the insertable elements menu
+    const timelineScroll = container.querySelector('.gantt-timeline-scroll') as HTMLElement;
+    expect(timelineScroll).toBeTruthy();
     await act(async () => {
-      unscheduledToggle.click();
+      timelineScroll.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 160 })
+      );
+    });
+    expect(document.querySelector('.gantt-insert-menu')).toBeTruthy();
+    expect(document.querySelector('[data-gantt-insert-path="Projekte/Backlog Item.md"]')).toBeTruthy();
+
+    // Close menu via Escape, then open via the "+" button next to "Task" header
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.querySelector('.gantt-insert-menu')).toBeNull();
+
+    const addTaskBtn = container.querySelector('.gantt-add-task-btn') as HTMLButtonElement;
+    expect(addTaskBtn).toBeTruthy();
+    await act(async () => {
+      addTaskBtn.click();
     });
 
-    const scheduleBtn = container.querySelector('.gantt-schedule-btn') as HTMLButtonElement;
-    expect(scheduleBtn).toBeTruthy();
+    const insertItemBtn = document.querySelector(
+      '[data-gantt-insert-path="Projekte/Backlog Item.md"]'
+    ) as HTMLButtonElement;
+    expect(insertItemBtn).toBeTruthy();
     await act(async () => {
-      scheduleBtn.click();
+      insertItemBtn.click();
     });
 
     expect(api.saveNote).toHaveBeenCalled();

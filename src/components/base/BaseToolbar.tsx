@@ -436,7 +436,7 @@ export const BaseToolbar: React.FC<BaseToolbarProps> = ({
           aria-label={t('base.filterAdjust')}
         >
           <Filter size={15} />
-          {!isMobile && <span>{t('base.filterBtn')}</span>}
+          {!isMobile && <span className="btn-label-desktop">{t('base.filterBtn')}</span>}
           {activeFilterCount > 0 && <span className="base-badge-count">{activeFilterCount}</span>}
         </button>
 

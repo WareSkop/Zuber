@@ -3,8 +3,6 @@ import { createPortal } from 'react-dom';
 import {
   Calendar,
   Check,
-  ChevronDown,
-  ChevronRight,
   FileText,
   Link2,
   Palette,
@@ -168,7 +166,6 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
 
   const [zoom, setZoom] = useState<GanttZoomLevel>(view.gantt?.zoom || 'day');
   const [cascadeEnabled, setCascadeEnabled] = useState<boolean>(false);
-  const [unscheduledExpanded, setUnscheduledExpanded] = useState<boolean>(false);
   const [overrides, setOverrides] = useState<Record<string, GanttNoteOverride>>({});
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const [selectedTaskPath, setSelectedTaskPath] = useState<string | null>(null);
@@ -180,6 +177,12 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
     y: number;
   } | null>(null);
   const barContextMenuRef = useRef<HTMLDivElement>(null);
+  const [insertMenu, setInsertMenu] = useState<{
+    x: number;
+    y: number;
+    targetDate: string;
+  } | null>(null);
+  const insertMenuRef = useRef<HTMLDivElement>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Drag / resize state
@@ -244,6 +247,28 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [barContextMenu]);
+
+  // Close insertable elements menu on outside click or Escape
+  useEffect(() => {
+    if (!insertMenu) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (insertMenuRef.current && !insertMenuRef.current.contains(e.target as Node)) {
+        setInsertMenu(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setInsertMenu(null);
+      }
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [insertMenu]);
 
   const allRecords = useMemo(() => queryResult?.records || [], [queryResult?.records]);
 
@@ -636,14 +661,46 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
     await persistPatches([{ path: notePath, cardColor: nextVal }]);
   };
 
-  // Schedule an unscheduled note (start = today, due = tomorrow) and open modal
-  const handleScheduleUnscheduled = async (rec: BaseRecord) => {
+  // Schedule an unscheduled note (start = targetDate or today, due = start + 1 day) and open modal
+  const handleScheduleUnscheduled = async (rec: BaseRecord, startDate?: string) => {
     if (readOnly) return;
-    const nextStart = todayIso;
-    const nextDue = addDays(todayIso, 1);
+    const nextStart = startDate && parseCalendarDate(startDate) !== null ? startDate : todayIso;
+    const nextDue = addDays(nextStart, 1);
     pushUndoSnapshot([rec.file.path]);
     await persistPatches([{ path: rec.file.path, start: nextStart, due: nextDue }]);
     setModalRecordPath(rec.file.path);
+  };
+
+  const handleOpenInsertMenuAt = (x: number, y: number, targetDate?: string) => {
+    if (readOnly) return;
+    setBarContextMenu(null);
+    setLinkPopover(null);
+    setInsertMenu({
+      x,
+      y,
+      targetDate: targetDate && parseCalendarDate(targetDate) !== null ? targetDate : todayIso,
+    });
+  };
+
+  const handleEmptyAreaContextMenu = (e: React.MouseEvent, fromTimeline = false) => {
+    if (readOnly) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.gantt-bar, .gantt-edge-group, .gantt-link-popover')) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+
+    let clickedDate = todayIso;
+    if (fromTimeline && timelineCanvasRef.current) {
+      const rect = timelineCanvasRef.current.getBoundingClientRect();
+      const relX = e.clientX - rect.left;
+      if (relX >= 0) {
+        const dayOffset = Math.floor(relX / dayWidth);
+        clickedDate = formatCalendarDate(rangeStartInt + dayOffset);
+      }
+    }
+    handleOpenInsertMenuAt(e.clientX, e.clientY, clickedDate);
   };
 
   // Handle Bar Drag or Edge Resize
@@ -1148,9 +1205,10 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
             className="gantt-toolbar-btn"
             onClick={scrollToToday}
             title={t('gantt.scrollToToday', 'Zu Heute springen')}
+            aria-label={t('gantt.today', 'Heute')}
           >
             <Calendar size={14} />
-            <span>{t('gantt.today', 'Heute')}</span>
+            <span className="gantt-btn-label">{t('gantt.today', 'Heute')}</span>
           </button>
         </div>
 
@@ -1160,9 +1218,14 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
             className={`gantt-toolbar-btn gantt-cascade-toggle ${cascadeEnabled ? 'active' : ''}`}
             onClick={() => setCascadeEnabled((c) => !c)}
             title={t('gantt.cascadeTooltip', 'Kaskaden-Modus: Nachfolger beim Verschieben mitbewegen (Desktop: auch per Strg)')}
+            aria-label={
+              cascadeEnabled
+                ? t('gantt.cascadeOn', 'Kaskade: An')
+                : t('gantt.cascadeOff', 'Kaskade: Aus')
+            }
           >
             <Link2 size={14} />
-            <span>
+            <span className="gantt-btn-label">
               {cascadeEnabled
                 ? t('gantt.cascadeOn', 'Kaskade: An')
                 : t('gantt.cascadeOff', 'Kaskade: Aus')}
@@ -1179,7 +1242,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
               aria-label={t('gantt.undo', 'Rückgängig')}
             >
               <Undo2 size={14} />
-              <span>{t('gantt.undo', 'Rückgängig')}</span>
+              <span className="gantt-btn-label">{t('gantt.undo', 'Rückgängig')}</span>
             </button>
           )}
         </div>
@@ -1194,9 +1257,30 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
       {/* 2. Split Timeline Container */}
       <div className="gantt-main-area">
         {/* Sticky Left Task Column */}
-        <div className="gantt-sidebar">
+        <div
+          className="gantt-sidebar"
+          onContextMenu={(e) => handleEmptyAreaContextMenu(e, false)}
+        >
           <div className="gantt-sidebar-header">
             <span>{t('gantt.taskColumn', 'Aufgabe')}</span>
+            {!readOnly && (
+              <button
+                type="button"
+                className="gantt-add-task-btn"
+                title={t('gantt.addTaskTooltip', { count: unscheduledRecords.length })}
+                aria-label={t('gantt.insertTaskHeading', 'Aufgabe einplanen')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  handleOpenInsertMenuAt(rect.left, rect.bottom + 4, todayIso);
+                }}
+              >
+                <Plus size={14} />
+                {unscheduledRecords.length > 0 && (
+                  <span className="gantt-add-task-badge">{unscheduledRecords.length}</span>
+                )}
+              </button>
+            )}
           </div>
           <div className="gantt-sidebar-rows">
             {scheduledItems.length === 0 ? (
@@ -1210,6 +1294,15 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
                   className={`gantt-sidebar-row ${selectedTaskPath === item.path ? 'is-selected' : ''}`}
                   style={{ height: `${ROW_HEIGHT}px` }}
                   onClick={() => setModalRecordPath(item.path)}
+                  onContextMenu={(e) => {
+                    if (readOnly) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setInsertMenu(null);
+                    setLinkPopover(null);
+                    setSelectedTaskPath(item.path);
+                    setBarContextMenu({ path: item.path, x: e.clientX, y: e.clientY });
+                  }}
                   title={`${item.name} (${item.start} – ${item.due})`}
                 >
                   <span className="gantt-sidebar-task-name">{item.name}</span>
@@ -1225,7 +1318,11 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
           className="gantt-timeline-scroll"
           ref={timelineScrollRef}
           data-swipe-ignore="true"
-          onClick={() => setLinkPopover(null)}
+          onClick={() => {
+            setLinkPopover(null);
+            setInsertMenu(null);
+          }}
+          onContextMenu={(e) => handleEmptyAreaContextMenu(e, true)}
         >
           <div className="gantt-timeline-inner" style={{ width: `${timelineWidth}px` }}>
             {/* Header Row 1: Months + Row 2: Days */}
@@ -1557,51 +1654,7 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
         </div>
       </div>
 
-      {/* 3. Unscheduled Notes Collapsible Bar */}
-      {unscheduledRecords.length > 0 && (
-        <div className="gantt-unscheduled-bar">
-          <button
-            type="button"
-            className="gantt-unscheduled-toggle"
-            onClick={() => setUnscheduledExpanded((v) => !v)}
-          >
-            {unscheduledExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            <span>
-              {t('gantt.unscheduledTitle', { count: unscheduledRecords.length })}
-            </span>
-          </button>
-
-          {unscheduledExpanded && (
-            <div className="gantt-unscheduled-list">
-              {unscheduledRecords.map((rec) => (
-                <div key={rec.file.path} className="gantt-unscheduled-item">
-                  <button
-                    type="button"
-                    className="gantt-unscheduled-name-btn"
-                    onClick={() =>
-                      readOnly ? onSelectNote(rec.file.path) : void handleScheduleUnscheduled(rec)
-                    }
-                  >
-                    {rec.file.name}
-                  </button>
-                  {!readOnly && (
-                    <button
-                      type="button"
-                      className="gantt-schedule-btn"
-                      onClick={() => void handleScheduleUnscheduled(rec)}
-                    >
-                      <Plus size={12} />
-                      <span>{t('gantt.scheduleAction', 'Einplanen')}</span>
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 4. Detail Popup / Mobile BottomSheet */}
+      {/* 3. Detail Popup / Mobile BottomSheet */}
       {modalRecord && modalFields && (
         <GanttTaskModal
           isOpen={true}
@@ -1619,6 +1672,65 @@ export const BaseGanttView: React.FC<BaseGanttViewProps> = ({
           readOnly={readOnly}
         />
       )}
+
+      {/* 4. Insertable / Unscheduled Elements Menu (Task "+" button & Empty-Area Right-Click) */}
+      {insertMenu && !readOnly && (() => {
+        const menuWidth = 260;
+        const menuMaxHeight = 320;
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const clampedLeft = Math.max(8, Math.min(insertMenu.x, vw - menuWidth - 8));
+        const clampedTop = Math.max(8, Math.min(insertMenu.y, vh - menuMaxHeight - 8));
+        const sortedUnscheduled = [...unscheduledRecords].sort((a, b) =>
+          a.file.name.localeCompare(b.file.name, undefined, { sensitivity: 'base', numeric: true })
+        );
+
+        return createPortal(
+          <div
+            ref={insertMenuRef}
+            className="base-card-context-menu gantt-insert-menu"
+            role="menu"
+            aria-label={t('gantt.insertTaskHeading', 'Aufgabe einplanen')}
+            style={{ left: `${clampedLeft}px`, top: `${clampedTop}px`, width: `${menuWidth}px` }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <div className="gantt-insert-menu-header">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <Plus size={13} />
+                <span>{t('gantt.insertTaskHeading', 'Aufgabe einplanen')}</span>
+              </span>
+              <span className="gantt-insert-menu-date">{insertMenu.targetDate}</span>
+            </div>
+            <div className="gantt-insert-menu-list">
+              {sortedUnscheduled.length === 0 ? (
+                <div className="gantt-insert-menu-empty">
+                  {t('gantt.allTasksScheduled', 'Alle Aufgaben sind bereits eingeplant.')}
+                </div>
+              ) : (
+                sortedUnscheduled.map((rec) => (
+                  <button
+                    key={rec.file.path}
+                    type="button"
+                    role="menuitem"
+                    className="base-dropdown-item gantt-insert-menu-item"
+                    data-gantt-insert-path={rec.file.path}
+                    onClick={async () => {
+                      const targetDate = insertMenu.targetDate;
+                      setInsertMenu(null);
+                      await handleScheduleUnscheduled(rec, targetDate);
+                    }}
+                  >
+                    <Plus size={13} />
+                    <span className="gantt-insert-menu-item-name">{rec.file.name}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>,
+          document.body
+        );
+      })()}
 
       {/* 5. Right-Click Bar Color Context Menu (shared `cardColor` with Kanban) */}
       {barContextMenu && !readOnly && (() => {
