@@ -1,0 +1,22 @@
+{
+  "name": "Zuber Live Demo",
+  "image": "ghcr.io/wareskop/zuber:latest",
+  "overrideCommand": false,
+  "forwardPorts": [3443],
+  "portsAttributes": {
+    "3443": {
+      "label": "Zuber Web App",
+      "onAutoForward": "openPreview"
+    }
+  },
+  "containerEnv": {
+    "NODE_ENV": "production",
+    "PORT": "3443",
+    "ENABLE_HTTPS": "false",
+    "TRUST_PROXY": "true",
+    "FORCE_AUTH": "true",
+    "PASSWORD": "welcome",
+    "VAULT_DIR": "/tmp/zuber-demo-vault",
+    "CONFIG_PATH": "/tmp/zuber-demo-config/server-config.json"
+  }
+}

@@ -4,6 +4,14 @@ Zuber is a self-hosted, lightweight, and **offline-first knowledge management sy
 
 The project originated as a personal hobby project developed with the assistance of **Google Antigravity**. It is not designed to be a complete replacement for Obsidian, but rather a tailored solution built to address specific personal requirements: storing all notes and files centrally on a personal server or NAS, providing seamless automatic background synchronization across devices without external sync tools, and delivering fluid, responsive performance on Chromebooks and mobile devices.
 
+### Try Zuber Live (1-Click Browser Demo)
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/WareSkop/Zuber?quickstart=1)
+
+1. Click **Open in GitHub Codespaces** above (requires a free GitHub account; runs within GitHub's free monthly quota).
+2. Wait ~30–45 seconds for the container to start and automatically open Zuber in your browser.
+3. Log in with the demo password: **`welcome`**
+
 ---
 
 ## Why Zuber? (The Motivation)

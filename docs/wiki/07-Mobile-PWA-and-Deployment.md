@@ -56,6 +56,16 @@ When installed as an Android PWA, Zuber registers as a **System Share Target**:
 
 ## 5. Production Deployment: Docker Compose + Nginx Proxy Manager (NPM)
 
+### Try Zuber Live (1-Click Browser Demo)
+
+Want to test Zuber right in your browser without setting up a server first? Launch an isolated live demo instance directly via GitHub Codespaces:
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/WareSkop/Zuber?quickstart=1)
+
+1. Click **Open in GitHub Codespaces** above (requires a free GitHub account; runs within GitHub's free monthly quota).
+2. Wait ~30–45 seconds for the container to start and automatically open Zuber in your browser.
+3. Log in with the demo password: **`welcome`**
+
 ### First-Install Demo Vault Seeding
 When starting Zuber for the first time with a fresh, empty `/data/vault` directory (ignoring hidden files like `.git` or `.DS_Store`), Zuber automatically copies the bundled interactive **Demo Vault** (`Welcome to Zuber.md`, example `.base` Kanban boards, `.canvas` diagrams, templates, and feature guides) into `VAULT_DIR`. Existing non-empty vaults are never touched or overwritten.
 

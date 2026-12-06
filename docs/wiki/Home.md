@@ -49,6 +49,14 @@ Zuber combines a lightweight **Node.js + Express + WebSocket** backend with an *
 
 ## Quick-Start Guide
 
+### Try Zuber Live (1-Click Browser Demo)
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/WareSkop/Zuber?quickstart=1)
+
+1. Click **Open in GitHub Codespaces** above (requires a free GitHub account; runs within GitHub's free monthly quota).
+2. Wait ~30–45 seconds for the container to start and automatically open Zuber in your browser.
+3. Log in with the demo password: **`welcome`**
+
 ### 1. Run Locally or via Docker Compose
 
 The fastest way to run Zuber on a home server, NAS, or VPS is with Docker Compose:
