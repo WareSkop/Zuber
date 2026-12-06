@@ -6,7 +6,7 @@
   "portsAttributes": {
     "3443": {
       "label": "Zuber Web App",
-      "onAutoForward": "openPreview"
+      "onAutoForward": "openBrowser"
     }
   },
   "containerEnv": {
