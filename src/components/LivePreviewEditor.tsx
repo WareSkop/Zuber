@@ -598,10 +598,48 @@ class TableWidget extends WidgetType {
 
     // Track cell content elements by [row][col] (row === -1 is header)
     const cellElements = new Map<string, HTMLDivElement>();
-    let activeEditKey: string | null = null;
+    let activeEdit: { row: number; col: number; key: string; cellEl: HTMLDivElement } | null = null;
 
     const getRawCellValue = (row: number, col: number): string =>
       row === -1 ? (parsed.headers[col] ?? '') : (parsed.rows[row]?.[col] ?? '');
+
+    const readEditableCellText = (cellEl: HTMLDivElement): string => {
+      const raw = typeof cellEl.innerText === 'string' ? cellEl.innerText : (cellEl.textContent || '');
+      return raw
+        .replace(/\r\n/g, '\n')
+        .replace(/\n$/, '')
+        .replace(/\n/g, '<br>')
+        .trim();
+    };
+
+    const getTableWithActiveEdit = (): { table: ParsedMarkdownTable; oldSigForRename?: string } => {
+      if (!activeEdit) return { table: parsed };
+      const { row, col, cellEl } = activeEdit;
+      const newVal = readEditableCellText(cellEl);
+      const oldVal = getRawCellValue(row, col).trim();
+      if (newVal === oldVal) return { table: parsed };
+
+      const nextHeaders = [...parsed.headers];
+      const nextRows = parsed.rows.map((r) => [...r]);
+      if (row === -1) {
+        nextHeaders[col] = newVal;
+      } else if (nextRows[row]) {
+        nextRows[row][col] = newVal;
+      }
+      return {
+        table: { ...parsed, headers: nextHeaders, rows: nextRows },
+        oldSigForRename: row === -1 ? headerSignature : undefined,
+      };
+    };
+
+    const clearActiveEditDom = () => {
+      if (!activeEdit) return;
+      const { cellEl } = activeEdit;
+      activeEdit = null;
+      const tdOrTh = cellEl.closest('th, td');
+      tdOrTh?.classList.remove('is-editing');
+      cellEl.contentEditable = 'false';
+    };
 
     const activateCell = (row: number, col: number) => {
       const clampedCol = Math.max(0, Math.min(parsed.colCount - 1, col));
@@ -609,12 +647,17 @@ class TableWidget extends WidgetType {
       const key = `${clampedRow}:${clampedCol}`;
       const cellEl = cellElements.get(key);
       if (!cellEl) return;
-      if (activeEditKey === key && cellEl.isContentEditable) {
+      if (activeEdit?.key === key && cellEl.isContentEditable) {
         cellEl.focus();
         return;
       }
 
-      activeEditKey = key;
+      if (activeEdit && activeEdit.key !== key) {
+        commitCell(activeEdit.row, activeEdit.col, activeEdit.cellEl, { row: clampedRow, col: clampedCol });
+        return;
+      }
+
+      activeEdit = { row: clampedRow, col: clampedCol, key, cellEl };
       const tdOrTh = cellEl.closest('th, td');
       tdOrTh?.classList.add('is-editing');
 
@@ -638,15 +681,6 @@ class TableWidget extends WidgetType {
       }
     };
 
-    const readEditableCellText = (cellEl: HTMLDivElement): string => {
-      const raw = typeof cellEl.innerText === 'string' ? cellEl.innerText : (cellEl.textContent || '');
-      return raw
-        .replace(/\r\n/g, '\n')
-        .replace(/\n$/, '')
-        .replace(/\n/g, '<br>')
-        .trim();
-    };
-
     const commitCell = (
       row: number,
       col: number,
@@ -654,8 +688,8 @@ class TableWidget extends WidgetType {
       moveNext?: { row: number; col: number; appendRow?: boolean }
     ) => {
       const key = `${row}:${col}`;
-      if (activeEditKey !== key) return;
-      activeEditKey = null;
+      if (activeEdit?.key !== key) return;
+      activeEdit = null;
 
       const tdOrTh = cellEl.closest('th, td');
       tdOrTh?.classList.remove('is-editing');
@@ -698,52 +732,54 @@ class TableWidget extends WidgetType {
     };
 
     const handleCellAction = (action: string, row: number, col: number) => {
-      let nextTable = parsed;
+      const { table: baseTable, oldSigForRename: editOldSig } = getTableWithActiveEdit();
+      clearActiveEditDom();
+      let nextTable = baseTable;
       let focusTarget: { row: number; col: number } | undefined;
-      let oldSigForRename: string | undefined;
+      let oldSigForRename: string | undefined = editOldSig;
 
       switch (action) {
         case 'insertRowAbove':
           if (row >= 0) {
-            nextTable = insertTableRowAt(parsed, row);
+            nextTable = insertTableRowAt(baseTable, row);
             focusTarget = { row, col };
           }
           break;
         case 'insertRowBelow': {
           const insertIdx = row < 0 ? 0 : row + 1;
-          nextTable = insertTableRowAt(parsed, insertIdx);
+          nextTable = insertTableRowAt(baseTable, insertIdx);
           focusTarget = { row: insertIdx, col };
           break;
         }
         case 'deleteRow':
           if (row >= 0) {
-            nextTable = deleteTableRowAt(parsed, row);
+            nextTable = deleteTableRowAt(baseTable, row);
           }
           break;
         case 'insertColLeft':
           oldSigForRename = headerSignature;
-          nextTable = insertTableColumnAt(parsed, col, '');
+          nextTable = insertTableColumnAt(baseTable, col, '');
           focusTarget = { row: -1, col };
           break;
         case 'insertColRight':
           oldSigForRename = headerSignature;
-          nextTable = insertTableColumnAt(parsed, col + 1, '');
+          nextTable = insertTableColumnAt(baseTable, col + 1, '');
           focusTarget = { row: -1, col: col + 1 };
           break;
         case 'deleteCol':
-          if (parsed.colCount > 1) {
+          if (baseTable.colCount > 1) {
             oldSigForRename = headerSignature;
-            nextTable = deleteTableColumnAt(parsed, col);
+            nextTable = deleteTableColumnAt(baseTable, col);
           }
           break;
         case 'alignLeft':
-          nextTable = setTableColumnAlignment(parsed, col, 'left');
+          nextTable = setTableColumnAlignment(baseTable, col, 'left');
           break;
         case 'alignCenter':
-          nextTable = setTableColumnAlignment(parsed, col, 'center');
+          nextTable = setTableColumnAlignment(baseTable, col, 'center');
           break;
         case 'alignRight':
-          nextTable = setTableColumnAlignment(parsed, col, 'right');
+          nextTable = setTableColumnAlignment(baseTable, col, 'right');
           break;
       }
 
@@ -765,12 +801,18 @@ class TableWidget extends WidgetType {
           return;
         }
         const extLinkEl = (e.target as HTMLElement).closest('a[data-external-href], a.cm-external-link') as HTMLAnchorElement | null;
-        if (extLinkEl && activeEditKey !== `${row}:${col}`) {
+        if (extLinkEl && activeEdit?.key !== `${row}:${col}`) {
+          if (activeEdit) {
+            commitCell(activeEdit.row, activeEdit.col, activeEdit.cellEl);
+          }
           e.stopPropagation();
           return;
         }
         const linkEl = (e.target as HTMLElement).closest('[data-wikilink]');
-        if (linkEl && activeEditKey !== `${row}:${col}`) {
+        if (linkEl && activeEdit?.key !== `${row}:${col}`) {
+          if (activeEdit) {
+            commitCell(activeEdit.row, activeEdit.col, activeEdit.cellEl);
+          }
           if (e.altKey) e.preventDefault();
           e.preventDefault();
           e.stopPropagation();
@@ -779,7 +821,7 @@ class TableWidget extends WidgetType {
         }
         if (e.button === 2) return; // right-click handled by contextmenu
         e.stopPropagation();
-        if (activeEditKey !== `${row}:${col}`) {
+        if (activeEdit?.key !== `${row}:${col}`) {
           e.preventDefault();
           activateCell(row, col);
         }
@@ -787,7 +829,7 @@ class TableWidget extends WidgetType {
 
       containerEl.addEventListener('click', (e) => {
         const extLinkEl = (e.target as HTMLElement).closest('a[data-external-href], a.cm-external-link') as HTMLAnchorElement | null;
-        if (extLinkEl && activeEditKey !== `${row}:${col}`) {
+        if (extLinkEl && activeEdit?.key !== `${row}:${col}`) {
           const href = extLinkEl.getAttribute('data-external-href') || extLinkEl.getAttribute('href') || '';
           if (!/^https?:/i.test(href)) return;
           const opts = this.getExternalLinkOptions?.();
@@ -916,11 +958,13 @@ class TableWidget extends WidgetType {
       sortBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
+        const { table: baseTable, oldSigForRename } = getTableWithActiveEdit();
+        clearActiveEditDom();
         const nextDir: SortDirection =
           currentSort && currentSort.col === c && currentSort.dir === 'asc' ? 'desc' : 'asc';
-        viewSortMap!.set(headerSignature, { col: c, dir: nextDir });
-        const sortedTable = sortMarkdownTable(parsed, c, nextDir);
-        dispatchTableUpdate(sortedTable);
+        viewSortMap!.set(getTableHeaderSignature(baseTable.headers), { col: c, dir: nextDir });
+        const sortedTable = sortMarkdownTable(baseTable, c, nextDir);
+        dispatchTableUpdate(sortedTable, undefined, oldSigForRename);
       });
 
       // Cell menu trigger (⋮)
@@ -1067,8 +1111,10 @@ class TableWidget extends WidgetType {
     addColBar.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const nextTable = insertTableColumnAt(parsed, parsed.colCount, '');
-      dispatchTableUpdate(nextTable, { row: -1, col: parsed.colCount }, headerSignature);
+      const { table: baseTable } = getTableWithActiveEdit();
+      clearActiveEditDom();
+      const nextTable = insertTableColumnAt(baseTable, baseTable.colCount, '');
+      dispatchTableUpdate(nextTable, { row: -1, col: baseTable.colCount }, headerSignature);
     });
     frame.appendChild(addColBar);
 
@@ -1087,8 +1133,10 @@ class TableWidget extends WidgetType {
     addRowBar.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const nextTable = insertTableRowAt(parsed, parsed.rows.length);
-      dispatchTableUpdate(nextTable, { row: parsed.rows.length, col: 0 });
+      const { table: baseTable, oldSigForRename } = getTableWithActiveEdit();
+      clearActiveEditDom();
+      const nextTable = insertTableRowAt(baseTable, baseTable.rows.length);
+      dispatchTableUpdate(nextTable, { row: baseTable.rows.length, col: 0 }, oldSigForRename);
     });
     wrapper.appendChild(addRowBar);
 
@@ -1096,8 +1144,16 @@ class TableWidget extends WidgetType {
     const pendingFocus = pendingTableFocusMap.get(view);
     if (pendingFocus && pendingFocus.startPos === this.tableFrom) {
       pendingTableFocusMap.delete(view);
-      requestAnimationFrame(() => {
-        activateCell(pendingFocus.row, pendingFocus.col);
+      queueMicrotask(() => {
+        if (wrapper.isConnected) {
+          activateCell(pendingFocus.row, pendingFocus.col);
+        } else {
+          requestAnimationFrame(() => {
+            if (wrapper.isConnected) {
+              activateCell(pendingFocus.row, pendingFocus.col);
+            }
+          });
+        }
       });
     }
 

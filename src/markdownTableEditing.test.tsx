@@ -306,4 +306,90 @@ describe('LivePreviewEditor Visual In-Place Table Editing & Sorting', () => {
     expect(lines[2]).toContain('Beta');
     expect(lines[3]).toContain('Zebra');
   });
+
+  it('commits the previous cell value when clicking into another cell and preserves both edits', async () => {
+    const initialBody = [
+      '| Name | Score |',
+      '| :--- | ---: |',
+      '| Zebra | 2 |',
+      '| Alpha | 10 |',
+    ].join('\n');
+
+    let currentBody = initialBody;
+    const onChangeBody = vi.fn((next: string) => {
+      currentBody = next;
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <LivePreviewEditor
+            notePath="table-switch.md"
+            body={currentBody}
+            rawContent={currentBody}
+            mode="live"
+            allNotes={[]}
+            allTags={[]}
+            onChangeBody={onChangeBody}
+            onChangeRaw={vi.fn()}
+            onNavigateWikiLink={vi.fn()}
+            onSelectTag={vi.fn()}
+          />
+        </I18nProvider>
+      );
+    });
+
+    // 1. Click first body cell (row 0, col 0 -> "Zebra") and type a new value
+    const firstTd = container.querySelector('td[data-row="0"][data-col="0"]') as HTMLElement;
+    const firstCell = firstTd.querySelector('.cm-table-cell-content') as HTMLElement;
+    await act(async () => {
+      firstTd.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+    });
+    expect(firstCell.contentEditable).toBe('true');
+    firstCell.textContent = 'ChangedName';
+
+    // 2. Click directly into a second cell (row 0, col 1 -> "2") without pressing Enter
+    const secondTd = container.querySelector('td[data-row="0"][data-col="1"]') as HTMLElement;
+    await act(async () => {
+      secondTd.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+    });
+
+    // The first cell's value must be committed immediately
+    expect(onChangeBody).toHaveBeenCalled();
+    expect(currentBody).toContain('ChangedName');
+    expect(currentBody).not.toContain('Zebra');
+
+    // The second cell in the re-rendered TableWidget must now be active for editing
+    const secondTdAfter = container.querySelector('td[data-row="0"][data-col="1"]') as HTMLElement;
+    const secondCellAfter = secondTdAfter.querySelector('.cm-table-cell-content') as HTMLElement;
+    expect(secondCellAfter.contentEditable).toBe('true');
+
+    // 3. Edit the second cell and press Enter
+    secondCellAfter.textContent = '99';
+    await act(async () => {
+      secondCellAfter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+
+    // Both edits must be preserved (first cell must NOT be reset)
+    expect(currentBody).toContain('ChangedName');
+    expect(currentBody).toContain('99');
+    expect(currentBody).not.toContain('Zebra');
+
+    // 4. Editing a cell and clicking "+ Row" must also preserve the cell edit
+    const alphaTd = container.querySelector('td[data-row="1"][data-col="0"]') as HTMLElement;
+    const alphaCell = alphaTd.querySelector('.cm-table-cell-content') as HTMLElement;
+    await act(async () => {
+      alphaTd.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+    });
+    alphaCell.textContent = 'Omega';
+    const addRowBar = container.querySelector('.cm-table-add-row-bar') as HTMLButtonElement;
+    await act(async () => {
+      addRowBar.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+      addRowBar.click();
+    });
+
+    expect(currentBody).toContain('Omega');
+    expect(currentBody).toContain('ChangedName');
+    expect(currentBody).toContain('99');
+  });
 });
