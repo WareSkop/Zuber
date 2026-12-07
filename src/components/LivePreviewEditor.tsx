@@ -2898,14 +2898,17 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
     const safeCols = Math.max(1, Math.min(10, cols));
     const safeRows = Math.max(1, Math.min(20, rows));
 
-    let header = '| ' + Array.from({ length: safeCols }, (_, i) => `Spalte ${i + 1}`).join(' | ') + ' |\n';
-    let sep = '| ' + Array.from({ length: safeCols }, () => ':---').join(' | ') + ' |\n';
+    const header = '| ' + Array.from({ length: safeCols }, (_, i) => `Spalte ${i + 1}`).join(' | ') + ' |\n';
+    const sep = '| ' + Array.from({ length: safeCols }, () => ':---').join(' | ') + ' |\n';
     let bodyRows = '';
     for (let r = 0; r < safeRows; r++) {
       bodyRows += '| ' + Array.from({ length: safeCols }, (_, c) => `Wert ${r + 1}-${c + 1}`).join(' | ') + ' |\n';
     }
-    const table = `\n${header}${sep}${bodyRows}\n`;
     const sel = view.state.selection.main;
+    const curLine = view.state.doc.lineAt(sel.head);
+    const needsLeadingNewline = curLine.text.trim().length > 0 && sel.head > curLine.from;
+    const prefix = needsLeadingNewline ? '\n' : '';
+    const table = `${prefix}${header}${sep}${bodyRows}`;
     view.dispatch({
       changes: { from: sel.head, insert: table },
       selection: { anchor: sel.head + table.length },
