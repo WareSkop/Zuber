@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import chokidar, { type FSWatcher } from 'chokidar';
@@ -72,6 +73,11 @@ function copyDirRecursive(srcDir: string, destDir: string): void {
       fs.copyFileSync(srcPath, destPath);
     }
   }
+}
+
+export function computeContentHash(rawContent: string): string {
+  const normalized = (rawContent || '').replace(/\r\n/g, '\n');
+  return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
 }
 
 export function resolveDemoVaultSeedDir(): string | null {
@@ -269,6 +275,7 @@ export class VaultService {
       tags: extractTags(properties, body),
       headings: extractHeadings(body),
       updatedAt: mtimeMs,
+      contentHash: computeContentHash(rawContent),
       isSendTarget,
       isTemplate,
       externalLinks,
@@ -289,6 +296,7 @@ export class VaultService {
       tags,
       headings: [],
       updatedAt: mtimeMs,
+      contentHash: computeContentHash(rawContent),
       externalLinks,
       ...(assetsFolder ? { assetsFolder } : {}),
     };
@@ -307,6 +315,7 @@ export class VaultService {
       tags: [],
       headings: [],
       updatedAt: mtimeMs,
+      contentHash: computeContentHash(rawContent),
     };
   }
 
@@ -924,6 +933,7 @@ export class VaultService {
             : 'attachment',
         mtime: Math.round(file.mtimeMs),
         size: file.size || 0,
+        ...(note?.contentHash ? { contentHash: note.contentHash } : {}),
         frontmatter: note?.frontmatter || {},
         tags: note?.tags || [],
       });
@@ -1049,6 +1059,7 @@ export class VaultService {
       body?: string;
       properties?: FrontmatterProperty[];
       baseMtime?: number;
+      expectedHash?: string;
       forceOverwrite?: boolean;
     }
   ): NoteData {
@@ -1061,24 +1072,61 @@ export class VaultService {
         : `${relPath}.md`;
     const existing = this.notes.get(normalizedRel);
 
-    if (existing && !payload.forceOverwrite && typeof payload.baseMtime === 'number') {
-      const diff = Math.abs(existing.updatedAt - payload.baseMtime);
-      if (diff > 50) {
-        if (this.isContentIdentical(existing, payload)) {
-          // Content is identical: suppress conflict and return current server note
-          return existing;
-        }
-        if (this.isFastForward(existing, payload)) {
-          // Fast-forward resolution: incoming note is a clean extension of existing (e.g. forward typing)
-          // Allow save to proceed
-        } else {
+    const raw = payload.rawContent ?? payload.content;
+    const finalRawContent =
+      typeof raw === 'string'
+        ? raw
+        : isCanvas || isBase
+          ? (payload.body ?? '')
+          : serializeMarkdownWithFrontmatter(payload.properties ?? [], payload.body ?? '');
+
+    const incomingHash = computeContentHash(finalRawContent);
+    const currentServerHash = existing
+      ? (existing.contentHash || computeContentHash(existing.rawContent))
+      : undefined;
+
+    // Idempotent No-Op Rule: if incoming content matches current server content,
+    // immediately return current server note without rewriting disk or throwing 409.
+    if (existing && (incomingHash === currentServerHash || this.isContentIdentical(existing, payload))) {
+      return existing;
+    }
+
+    if (existing && !payload.forceOverwrite) {
+      const hasExpectedHash = typeof payload.expectedHash === 'string' && payload.expectedHash.length > 0;
+      if (hasExpectedHash) {
+        // Authoritative hash check: ignore baseMtime clock skew completely when expectedHash is provided
+        if (currentServerHash && payload.expectedHash !== currentServerHash) {
           const conflictErr = new Error('Conflict') as Error & {
             statusCode: number;
             serverNote: NoteData;
+            serverUpdatedAt: number;
+            serverHash?: string;
           };
           conflictErr.statusCode = 409;
           conflictErr.serverNote = existing;
+          conflictErr.serverUpdatedAt = existing.updatedAt;
+          conflictErr.serverHash = currentServerHash;
           throw conflictErr;
+        }
+      } else if (typeof payload.baseMtime === 'number') {
+        // Legacy fallback when expectedHash is omitted
+        const diff = Math.abs(existing.updatedAt - payload.baseMtime);
+        if (diff > 50) {
+          if (this.isFastForward(existing, payload)) {
+            // Fast-forward resolution: incoming note is a clean extension of existing
+          } else {
+            const conflictErr = new Error('Conflict') as Error & {
+              statusCode: number;
+              serverNote: NoteData;
+              serverUpdatedAt: number;
+              serverHash?: string;
+            };
+            conflictErr.statusCode = 409;
+            conflictErr.serverNote = existing;
+            conflictErr.serverUpdatedAt = existing.updatedAt;
+            conflictErr.serverHash = currentServerHash;
+            throw conflictErr;
+          }
         }
       }
     }
@@ -1088,14 +1136,6 @@ export class VaultService {
       throw new Error(`Pfad ist ein Verzeichnis und keine Datei: ${normalizedRel}`);
     }
     fs.mkdirSync(path.dirname(absPath), { recursive: true });
-
-    const raw = payload.rawContent ?? payload.content;
-    const finalRawContent =
-      typeof raw === 'string'
-        ? raw
-        : isCanvas || isBase
-          ? (payload.body ?? '')
-          : serializeMarkdownWithFrontmatter(payload.properties ?? [], payload.body ?? '');
 
     fs.writeFileSync(absPath, finalRawContent, 'utf-8');
     this.indexFile(normalizedRel);

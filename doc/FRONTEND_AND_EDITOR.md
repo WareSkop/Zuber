@@ -50,8 +50,10 @@ flowchart TD
    Jede Änderung am Markdown-Text (`handleBodyChange`) oder an den Eigenschaften (`handlePropertiesChange`) setzt `dirty = true` und startet einen `700ms`-Timer (`saveTimerRef`). Nach Ablauf ruft `persistNote(path, body, props)` `api.saveNote()` auf.
 2. **Sofortiges Speichern vor Notizwechsel:**
    Wenn der Benutzer in [`openNote(targetPath)`](../src/App.tsx) zu einer anderen Notiz wechselt, während `dirty === true` ist, wird ein ausstehender Timer abgebrochen und die aktuelle Notiz **vor** dem Laden der neuen Notiz gespeichert.
-3. **Unterdrückung von Echo-Reloads (`lastLocalSaveRef`):**
-   Wenn `persistNote` speichert, wird `lastLocalSaveRef.current = Date.now()` gesetzt. Trifft innerhalb von `1500ms` danach eine WebSocket-Nachricht `vault:changed` für dieselbe Datei ein, wird das erneute Laden übersprungen, damit der Cursor im Editor nicht springt.
+3. **Deterministische Echo-Unterdrückung & Single-WebSocket-Garantie:**
+   - Nach jedem erfolgreichen Save speichert `SyncEngine` den vom Server zurückgegebenen SHA-256-`contentHash` (`lastSavedHashByPath`). Eingehende WebSocket-`vault:changed`-Events liefern eine `hashes`-Map mit; stimmt der Hash überein, wird der Self-Echo unabhängig von Mobilfunk-Latenzen deterministisch unterdrückt.
+   - Der WebSocket-`useEffect` in `App.tsx` hält alle Handler über Refs stabil, trennt alte Socket-Handler explizit vor jedem Reconnect (max. eine aktive Verbindung pro Tab) und schützt `reconcileActiveNoteOnFocus` gegen parallele `focus`/`visibilitychange`-Aufrufe.
+   - CodeMirror 6 wird isoliert in `<div className="cm-host" translate="no" />` gemountet (getrennt von React-Overlays/Modals), und `reading` vs. `live`/`source` nutzen getrennte React-Keys (`reading-view` / `cm-view`).
 
 ---
 

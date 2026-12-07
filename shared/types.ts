@@ -80,6 +80,7 @@ export interface NoteData {
   tags: string[];
   headings: NoteHeading[];
   updatedAt: number;
+  contentHash?: string;
   isSendTarget?: boolean;
   isTemplate?: boolean;
   externalLinks?: ExternalLinkRef[];
@@ -104,6 +105,7 @@ export interface NoteSaveRequest {
   body: string;
   properties: FrontmatterProperty[];
   baseMtime?: number;
+  expectedHash?: string;
   forceOverwrite?: boolean;
   explicitClear?: boolean;
 }
@@ -111,6 +113,8 @@ export interface NoteSaveRequest {
 export interface ConflictErrorResponse {
   error: 'Conflict';
   serverNote: NoteData;
+  serverUpdatedAt?: number;
+  serverHash?: string;
 }
 
 export interface SyncManifestEntry {
@@ -118,6 +122,7 @@ export interface SyncManifestEntry {
   type: 'markdown' | 'attachment';
   mtime: number;
   size: number;
+  contentHash?: string;
   frontmatter?: Record<string, any>;
   tags?: string[];
 }

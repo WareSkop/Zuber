@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ApiConflictError, getApiDefaultTimeoutMs, rawApi } from './api';
-import { syncEngine } from './sync/syncEngine';
+import { syncEngine, computeExponentialBackoffMs } from './sync/syncEngine';
 import { clientLogger, isBenignResizeObserverError } from './utils/logger';
 import type { NoteData } from '../shared/types';
 import type { OutboxMutation } from './sync/localDb';
@@ -70,13 +70,15 @@ describe('Mobile Stability & Sync Hardening', () => {
     expect(windowErrors[0].message).toContain('Real fatal error');
   });
 
-  it('uses 15000ms mobile timeout for vault sync endpoints and deduplicates concurrent GETs', async () => {
+  it('uses differentiated mobile timeouts (4500ms liveness, 15000ms vault payloads) and deduplicates concurrent GETs', async () => {
+    expect(getApiDefaultTimeoutMs('/api/auth/status')).toBe(4500);
+    expect(getApiDefaultTimeoutMs('/api/health')).toBe(4500);
     expect(getApiDefaultTimeoutMs('/api/vault/tree')).toBe(15000);
     expect(getApiDefaultTimeoutMs('/api/vault/graph')).toBe(15000);
     expect(getApiDefaultTimeoutMs('/api/vault/sync-manifest')).toBe(15000);
     expect(getApiDefaultTimeoutMs('/api/vault/notes-batch')).toBe(15000);
+    expect(getApiDefaultTimeoutMs('/api/vault/note')).toBe(15000);
     expect(getApiDefaultTimeoutMs('/api/vault/upload', true)).toBe(120000);
-    expect(getApiDefaultTimeoutMs('/api/auth/status')).toBe(6000);
 
     let resolveFetch!: (res: any) => void;
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
@@ -163,49 +165,89 @@ describe('Mobile Stability & Sync Hardening', () => {
     const localDb = syncEngine.getLocalDb();
     vi.spyOn(localDb, 'putNote').mockResolvedValue(undefined);
     vi.spyOn(localDb, 'addEntryToTree').mockResolvedValue(undefined);
-    vi.spyOn(localDb, 'addOutboxMutation').mockResolvedValue(undefined);
 
     // Ensure syncEngine considers itself online
     (syncEngine as any).syncState = 'synced';
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
 
-    const seenPayloads: Array<{ body?: string; baseMtime?: number }> = [];
+    let rev = 0;
+    vi.spyOn(localDb, 'getNote').mockResolvedValue(null);
+    vi.spyOn(localDb, 'addOutboxMutation').mockImplementation(async (m) => {
+      rev += 1;
+      return { ...m, revision: rev };
+    });
+    vi.spyOn(localDb, 'removeOutboxMutationIfRevision').mockResolvedValue(true);
+
+    const seenPayloads: Array<{ body?: string; baseMtime?: number; expectedHash?: string }> = [];
     let releaseFirst!: () => void;
     let callCount = 0;
 
     vi.spyOn(rawApi, 'saveNote').mockImplementation(async (req) => {
       callCount += 1;
-      seenPayloads.push({ body: req.body, baseMtime: req.baseMtime });
+      seenPayloads.push({ body: req.body, baseMtime: req.baseMtime, expectedHash: req.expectedHash });
       if (callCount === 1) {
         await new Promise<void>((resolve) => {
           releaseFirst = resolve;
         });
-        return makeServerNote({ path: req.path, body: req.body || '', updatedAt: 1700000100000 });
+        return makeServerNote({
+          path: req.path,
+          body: req.body || '',
+          updatedAt: 1700000100000,
+          contentHash: 'hash-v1',
+        });
       }
-      return makeServerNote({ path: req.path, body: req.body || '', updatedAt: 1700000200000 });
+      return makeServerNote({
+        path: req.path,
+        body: req.body || '',
+        updatedAt: 1700000200000,
+        contentHash: 'hash-v6',
+      });
     });
 
     const notePath = 'Serialization/TestNote.md';
-    const p1 = syncEngine.saveNote({ path: notePath, body: 'v1', baseMtime: 1700000000000 });
-    const p2 = syncEngine.saveNote({ path: notePath, body: 'v2', baseMtime: 1700000000000 });
-    const p3 = syncEngine.saveNote({ path: notePath, body: 'v3', baseMtime: 1700000000000 });
-    const p4 = syncEngine.saveNote({ path: notePath, body: 'v4', baseMtime: 1700000000000 });
-    const p5 = syncEngine.saveNote({ path: notePath, body: 'v5', baseMtime: 1700000000000 });
-    const p6 = syncEngine.saveNote({ path: notePath, body: 'v6', baseMtime: 1700000000000 });
+    const p1 = syncEngine.saveNote({ path: notePath, body: 'v1', baseMtime: 1700000000000, expectedHash: 'hash-v0' });
+    const p2 = syncEngine.saveNote({ path: notePath, body: 'v2', baseMtime: 1700000000000, expectedHash: 'hash-v0' });
+    const p3 = syncEngine.saveNote({ path: notePath, body: 'v3', baseMtime: 1700000000000, expectedHash: 'hash-v0' });
+    const p4 = syncEngine.saveNote({ path: notePath, body: 'v4', baseMtime: 1700000000000, expectedHash: 'hash-v0' });
+    const p5 = syncEngine.saveNote({ path: notePath, body: 'v5', baseMtime: 1700000000000, expectedHash: 'hash-v0' });
+    const p6 = syncEngine.saveNote({ path: notePath, body: 'v6', baseMtime: 1700000000000, expectedHash: 'hash-v0' });
 
     // Wait a tick for p1 to enter rawApi.saveNote
     await new Promise((r) => setTimeout(r, 10));
     expect(seenPayloads).toHaveLength(1);
-    expect(seenPayloads[0]).toEqual({ body: 'v1', baseMtime: 1700000000000 });
+    expect(seenPayloads[0]).toEqual({ body: 'v1', baseMtime: 1700000000000, expectedHash: 'hash-v0' });
 
-    // Release first save -> only ONE coalesced follow-up with v6 and exact serverMtime from v1
+    // Release first save -> only ONE coalesced follow-up with v6 and exact serverMtime + expectedHash from v1
     releaseFirst();
     const results = await Promise.all([p1, p2, p3, p4, p5, p6]);
 
     expect(seenPayloads).toHaveLength(2);
-    expect(seenPayloads[1]).toEqual({ body: 'v6', baseMtime: 1700000100000 });
+    expect(seenPayloads[1]).toEqual({ body: 'v6', baseMtime: 1700000100000, expectedHash: 'hash-v1' });
     expect(results[0].updatedAt).toBe(1700000100000);
     expect(results[5].updatedAt).toBe(1700000200000);
     expect(syncEngine.getLastServerMtime(notePath)).toBe(1700000200000);
+    expect(syncEngine.getLastSavedHash(notePath)).toBe('hash-v6');
+    expect(syncEngine.isOwnEcho(notePath, 'hash-v6')).toBe(true);
+    expect(syncEngine.isOwnEcho(notePath, 'hash-other')).toBe(false);
+  });
+
+  it('computes exponential backoff with jitter (2s->4s->8s->16s->30s cap) and resets cleanly', () => {
+    // Midpoint random (0.5) => jitter factor 1.0 (no distortion)
+    expect(computeExponentialBackoffMs(0, () => 0.5)).toBe(2000);
+    expect(computeExponentialBackoffMs(1, () => 0.5)).toBe(4000);
+    expect(computeExponentialBackoffMs(2, () => 0.5)).toBe(8000);
+    expect(computeExponentialBackoffMs(3, () => 0.5)).toBe(16000);
+    expect(computeExponentialBackoffMs(4, () => 0.5)).toBe(30000);
+    expect(computeExponentialBackoffMs(10, () => 0.5)).toBe(30000);
+
+    // ±20% jitter bounds on attempt 0 (2000ms)
+    expect(computeExponentialBackoffMs(0, () => 0)).toBe(1600);
+    expect(computeExponentialBackoffMs(0, () => 1)).toBe(2400);
+
+    // Reset behavior on SyncEngine
+    (syncEngine as any).retryAttempt = 4;
+    expect(syncEngine.getRetryAttempt()).toBe(4);
+    syncEngine.resetRetryBackoff();
+    expect(syncEngine.getRetryAttempt()).toBe(0);
   });
 });

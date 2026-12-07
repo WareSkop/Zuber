@@ -12,12 +12,16 @@ export interface OutboxMutation {
   type: 'save_note' | 'create_folder' | 'rename' | 'delete' | 'upload_attachment';
   path: string;
   newPath?: string;
+  rawContent?: string;
   body?: string;
   properties?: FrontmatterProperty[];
   baseMtime?: number; // Der mtime-Stand der Notiz vor der lokalen Bearbeitung
+  expectedHash?: string; // Last confirmed server SHA-256 contentHash
   timestamp: number;
   explicitClear?: boolean;
+  forceOverwrite?: boolean;
   status?: 'pending' | 'conflict';
+  revision?: number;
 }
 
 export interface CachedAttachment {
@@ -789,21 +793,63 @@ export class LocalDb {
     });
   }
 
-  public async addOutboxMutation(mutation: OutboxMutation): Promise<void> {
+  public async addOutboxMutation(mutation: OutboxMutation): Promise<OutboxMutation> {
     const db = await this.openDb();
     const existing = await this.getOutbox();
     const duplicate = existing.find(
       (m) => m.type === mutation.type && m.path === mutation.path
     );
+    // Preserve last confirmed server revision metadata when superseding an older unsent save
+    const preservedExpectedHash =
+      mutation.expectedHash || duplicate?.expectedHash;
+    const preservedBaseMtime =
+      mutation.baseMtime && mutation.baseMtime > 0
+        ? mutation.baseMtime
+        : (duplicate?.baseMtime && duplicate.baseMtime > 0 ? duplicate.baseMtime : mutation.baseMtime);
+    const nextRevision = Math.max(duplicate?.revision ?? 0, mutation.revision ?? 0) + 1;
+    const merged: OutboxMutation = {
+      ...mutation,
+      id: duplicate ? duplicate.id : mutation.id,
+      expectedHash: preservedExpectedHash,
+      baseMtime: preservedBaseMtime,
+      status: mutation.status ?? 'pending',
+      revision: nextRevision,
+    };
     return new Promise((resolve, reject) => {
       const tx = db.transaction('outbox', 'readwrite');
       const store = tx.objectStore('outbox');
-      if (duplicate) {
-        store.delete(duplicate.id);
-      }
-      const req = store.put({ ...mutation, status: mutation.status ?? 'pending' });
-      req.onsuccess = () => resolve();
+      const req = store.put(merged);
+      req.onsuccess = () => resolve(merged);
       req.onerror = () => reject(req.error);
+    });
+  }
+
+  public async removeOutboxMutationIfRevision(id: string, expectedRevision?: number): Promise<boolean> {
+    const db = await this.openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('outbox', 'readwrite');
+      const store = tx.objectStore('outbox');
+      const getReq = store.get(id);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as OutboxMutation | undefined;
+        if (!existing) {
+          resolve(true);
+          return;
+        }
+        if (
+          typeof expectedRevision === 'number' &&
+          typeof existing.revision === 'number' &&
+          existing.revision > expectedRevision
+        ) {
+          // A newer local edit arrived while the previous flush was in flight; keep it!
+          resolve(false);
+          return;
+        }
+        const delReq = store.delete(id);
+        delReq.onsuccess = () => resolve(true);
+        delReq.onerror = () => reject(delReq.error);
+      };
+      getReq.onerror = () => reject(getReq.error);
     });
   }
 

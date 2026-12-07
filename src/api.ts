@@ -154,11 +154,15 @@ export function getBaseUrl(): string {
 export class ApiConflictError extends Error {
   public statusCode = 409;
   public serverNote: NoteData;
+  public serverUpdatedAt?: number;
+  public serverHash?: string;
 
-  constructor(message: string, serverNote: NoteData) {
+  constructor(message: string, serverNote: NoteData, serverUpdatedAt?: number, serverHash?: string) {
     super(message);
     this.name = 'ApiConflictError';
     this.serverNote = serverNote;
+    this.serverUpdatedAt = serverUpdatedAt ?? serverNote.updatedAt;
+    this.serverHash = serverHash ?? serverNote.contentHash;
   }
 }
 
@@ -295,12 +299,20 @@ export function getApiDefaultTimeoutMs(path: string, isFormData = false): number
     path.includes('/api/vault/git/');
   if (isLongRunning) return 120000;
 
-  const isVaultSyncEndpoint =
+  // Lightweight liveness/auth checks fail fast on cellular dead zones so offline fallback stays snappy
+  const isLivenessEndpoint =
+    path.includes('/api/auth/status') ||
+    path.includes('/api/health') ||
+    path.includes('/api/ping');
+  if (isLivenessEndpoint) return 4500;
+
+  const isVaultPayloadEndpoint =
     path.includes('/api/vault/tree') ||
     path.includes('/api/vault/graph') ||
     path.includes('/api/vault/sync-manifest') ||
-    path.includes('/api/vault/notes-batch');
-  if (isVaultSyncEndpoint) return 15000;
+    path.includes('/api/vault/notes-batch') ||
+    path.includes('/api/vault/note');
+  if (isVaultPayloadEndpoint) return 15000;
 
   return 6000;
 }
@@ -366,20 +378,30 @@ async function apiFetch<T>(
       if (!res.ok) {
         let errMsg = `HTTP ${res.status}`;
         let serverNote: NoteData | undefined;
+        let serverUpdatedAt: number | undefined;
+        let serverHash: string | undefined;
         try {
           const data = await res.json();
           if (data.error) errMsg = data.error;
           if (data.serverNote) serverNote = data.serverNote;
+          if (typeof data.serverUpdatedAt === 'number') serverUpdatedAt = data.serverUpdatedAt;
+          if (typeof data.serverHash === 'string') serverHash = data.serverHash;
         } catch {}
 
         const elapsedMs = Date.now() - startedAt;
         if (res.status === 409 && serverNote) {
           if (shouldDebugLog) {
             clientLogger.warn('api', `${method} ${path} -> 409 Conflict (${elapsedMs}ms)`, {
-              serverUpdatedAt: serverNote.updatedAt,
+              serverUpdatedAt: serverUpdatedAt ?? serverNote.updatedAt,
+              serverHash: serverHash ?? serverNote.contentHash,
             });
           }
-          throw new ApiConflictError(errMsg || 'Konflikt beim Speichern', serverNote);
+          throw new ApiConflictError(
+            errMsg || 'Konflikt beim Speichern',
+            serverNote,
+            serverUpdatedAt,
+            serverHash
+          );
         }
         if (shouldDebugLog) {
           clientLogger.debug('api', `${method} ${path} -> HTTP ${res.status} (${elapsedMs}ms)`, errMsg);
@@ -452,6 +474,7 @@ export interface OfflineSyncDelegate {
     body?: string;
     properties?: FrontmatterProperty[];
     baseMtime?: number;
+    expectedHash?: string;
     forceOverwrite?: boolean;
     explicitClear?: boolean;
   }): Promise<NoteData>;
@@ -546,6 +569,7 @@ export const rawApi = {
     body?: string;
     properties?: FrontmatterProperty[];
     baseMtime?: number;
+    expectedHash?: string;
     forceOverwrite?: boolean;
     explicitClear?: boolean;
   }): Promise<NoteData> {
@@ -846,6 +870,7 @@ export const api = {
     body?: string;
     properties?: FrontmatterProperty[];
     baseMtime?: number;
+    expectedHash?: string;
     forceOverwrite?: boolean;
     explicitClear?: boolean;
   }): Promise<NoteData> {

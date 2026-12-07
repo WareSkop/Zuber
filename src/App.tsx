@@ -140,7 +140,7 @@ import {
 import { EditorToolbar } from './components/EditorToolbar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileEditBar } from './components/MobileEditBar';
-import { syncEngine, isFastForwardCompatible, type SyncState, type ConflictItem } from './sync/syncEngine';
+import { syncEngine, isFastForwardCompatible, computeExponentialBackoffMs, type SyncState, type ConflictItem } from './sync/syncEngine';
 import { cleanShareUrlQuery } from './sync/shareTargetService';
 import { clientLogger } from './utils/logger';
 import { useTranslation } from './i18n';
@@ -2088,64 +2088,125 @@ export const App: React.FC = () => {
     };
   }, [loadVaultIndex, openNoteByPath]);
 
-  // Reconcile active note state on window focus or tab visibility change
+  // Reconcile active note state on window focus or tab visibility change (single-flight guarded)
+  const reconcileInFlightRef = useRef<Promise<void> | null>(null);
   const reconcileActiveNoteOnFocus = useCallback(async () => {
     if (typeof document !== 'undefined' && document.hidden) return;
     if (!authenticated) return;
     const currentPath = activePathRef.current;
     if (!currentPath) return;
+    if (reconcileInFlightRef.current) {
+      return reconcileInFlightRef.current;
+    }
 
-    const isDirty =
-      saveStateRef.current === 'dirty' ||
-      saveStateRef.current === 'saving' ||
-      Boolean(saveTimerRef.current) ||
-      pendingSavePayloadRef.current.has(currentPath) ||
-      Boolean(isSavingFileRef.current.get(currentPath));
+    const runReconcile = async () => {
+      const isDirty =
+        saveStateRef.current === 'dirty' ||
+        saveStateRef.current === 'saving' ||
+        Boolean(saveTimerRef.current) ||
+        pendingSavePayloadRef.current.has(currentPath) ||
+        Boolean(isSavingFileRef.current.get(currentPath));
 
-    try {
-      if (!isDirty) {
-        // Active note is clean: pull latest note from server / cache
-        const latest = await syncEngine.getNote(currentPath);
-        if (
-          activePathRef.current === currentPath &&
-          latest.updatedAt > (activeNoteRef.current?.updatedAt || 0)
-        ) {
-          clientLogger.info('sync', `Reconciling clean note "${currentPath}" on focus/visibility.`);
-          if (typeof latest.updatedAt === 'number') {
-            lastKnownServerMtimeRef.current.set(currentPath, latest.updatedAt);
+      try {
+        if (!isDirty) {
+          // Active note is clean: pull latest note from server / cache
+          const latest = await syncEngine.getNote(currentPath);
+          if (activePathRef.current !== currentPath) return;
+
+          const currentHash = activeNoteRef.current?.contentHash;
+          const isSameContentHash = Boolean(
+            latest.contentHash &&
+              (latest.contentHash === currentHash || syncEngine.isOwnEcho(currentPath, latest.contentHash))
+          );
+
+          if (isSameContentHash) {
+            // Deterministic echo suppression: silently sync mtime/hash without reloading editor
+            if (typeof latest.updatedAt === 'number') {
+              lastKnownServerMtimeRef.current.set(currentPath, latest.updatedAt);
+              if (activeNoteRef.current && activeNoteRef.current.path === currentPath) {
+                activeNoteRef.current = {
+                  ...activeNoteRef.current,
+                  updatedAt: latest.updatedAt,
+                  contentHash: latest.contentHash,
+                };
+              }
+            }
+            return;
           }
-          setActiveNote(latest);
-        }
-      } else {
-        // Active note has uncommitted local edits: reconcile baseMtime with server without clobbering editor
-        if (navigator.onLine) {
-          const manifest = await api.getSyncManifest();
-          const entry = manifest.find((m) => m.path === currentPath);
-          if (entry && activeNoteRef.current && activeNoteRef.current.path === currentPath) {
-            const currentUpdatedAt = activeNoteRef.current.updatedAt;
-            if (entry.mtime > currentUpdatedAt) {
-              try {
-                const serverNote = await rawApi.getNote(currentPath);
-                const ff = isFastForwardCompatible(activeNoteRef.current.body, serverNote.body);
-                if (ff.compatible && ff.winner === 'local') {
-                  clientLogger.info(
-                    'sync',
-                    `Fast-forwarding dirty note "${currentPath}" base mtime to server mtime.`
-                  );
-                  activeNoteRef.current.updatedAt = serverNote.updatedAt;
-                  if (typeof serverNote.updatedAt === 'number') {
-                    lastKnownServerMtimeRef.current.set(currentPath, serverNote.updatedAt);
+
+          if (
+            latest.updatedAt > (activeNoteRef.current?.updatedAt || 0) ||
+            (latest.contentHash && currentHash && latest.contentHash !== currentHash)
+          ) {
+            clientLogger.info('sync', `Reconciling clean note "${currentPath}" on focus/visibility.`);
+            if (typeof latest.updatedAt === 'number') {
+              lastKnownServerMtimeRef.current.set(currentPath, latest.updatedAt);
+            }
+            setActiveNote(latest);
+          }
+        } else {
+          // Active note has uncommitted local edits: reconcile baseMtime/hash with server without clobbering editor
+          if (navigator.onLine) {
+            const manifest = await api.getSyncManifest();
+            const entry = manifest.find((m) => m.path === currentPath);
+            if (entry && activeNoteRef.current && activeNoteRef.current.path === currentPath) {
+              const currentHash = activeNoteRef.current.contentHash;
+              if (
+                entry.contentHash &&
+                (entry.contentHash === currentHash || syncEngine.isOwnEcho(currentPath, entry.contentHash))
+              ) {
+                // Own echo: silently sync mtime without extra getNote
+                activeNoteRef.current.updatedAt = entry.mtime;
+                lastKnownServerMtimeRef.current.set(currentPath, entry.mtime);
+                return;
+              }
+              const currentUpdatedAt = activeNoteRef.current.updatedAt;
+              if (entry.mtime > currentUpdatedAt) {
+                try {
+                  const serverNote = await rawApi.getNote(currentPath);
+                  const ff = isFastForwardCompatible(activeNoteRef.current.body, serverNote.body);
+                  if (ff.compatible && ff.winner === 'local') {
+                    clientLogger.info(
+                      'sync',
+                      `Fast-forwarding dirty note "${currentPath}" base mtime to server mtime.`
+                    );
+                    activeNoteRef.current.updatedAt = serverNote.updatedAt;
+                    if (serverNote.contentHash) {
+                      activeNoteRef.current.contentHash = serverNote.contentHash;
+                    }
+                    syncEngine.recordServerRevision(serverNote);
+                    if (typeof serverNote.updatedAt === 'number') {
+                      lastKnownServerMtimeRef.current.set(currentPath, serverNote.updatedAt);
+                    }
                   }
-                }
-              } catch {}
+                } catch {}
+              }
             }
           }
         }
+      } catch (err) {
+        clientLogger.warn('sync', `Failed to reconcile active note on focus:`, err);
       }
-    } catch (err) {
-      clientLogger.warn('sync', `Failed to reconcile active note on focus:`, err);
-    }
+    };
+
+    const promise = runReconcile().finally(() => {
+      if (reconcileInFlightRef.current === promise) {
+        reconcileInFlightRef.current = null;
+      }
+    });
+    reconcileInFlightRef.current = promise;
+    return promise;
   }, [authenticated]);
+
+  // Keep latest callbacks in refs so the WebSocket effect mounts strictly once per auth session
+  const loadVaultIndexRef = useRef(loadVaultIndex);
+  loadVaultIndexRef.current = loadVaultIndex;
+  const scheduleIndexRefreshRef = useRef(scheduleIndexRefresh);
+  scheduleIndexRefreshRef.current = scheduleIndexRefresh;
+  const openNoteByPathRef = useRef(openNoteByPath);
+  openNoteByPathRef.current = openNoteByPath;
+  const reconcileActiveNoteOnFocusRef = useRef(reconcileActiveNoteOnFocus);
+  reconcileActiveNoteOnFocusRef.current = reconcileActiveNoteOnFocus;
 
   // Hydrate email configuration status (without secrets) when authenticated
   useEffect(() => {
@@ -2159,13 +2220,27 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, [authenticated]);
 
-  // WebSocket live file-watcher connection
+  // WebSocket live file-watcher connection (strictly at most one active socket per tab)
   useEffect(() => {
     if (!authenticated) return;
 
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let wsReconnectAttempt = 0;
     let disposed = false;
+
+    const cleanupSocket = (socket: WebSocket | null) => {
+      if (!socket) return;
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      try {
+        if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+          socket.close();
+        }
+      } catch {}
+    };
 
     const connectWs = () => {
       if (disposed) return;
@@ -2173,14 +2248,28 @@ export const App: React.FC = () => {
         setWsConnected(false);
         return;
       }
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+
+      // Explicitly detach and close any prior socket before creating a replacement
+      cleanupSocket(ws);
+      ws = null;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
 
       try {
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const token = getStoredToken();
         const wsUrl = `${proto}//${window.location.host}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-        ws = new WebSocket(wsUrl);
+        const nextSocket = new WebSocket(wsUrl);
+        ws = nextSocket;
 
-        ws.onopen = () => {
+        nextSocket.onopen = () => {
+          if (disposed || ws !== nextSocket) return;
+          wsReconnectAttempt = 0;
           clientLogger.debug('websocket', 'WebSocket connected');
           setWsConnected(true);
           if (syncEngine.getSyncState() === 'offline') {
@@ -2188,11 +2277,12 @@ export const App: React.FC = () => {
           }
         };
 
-        ws.onerror = () => {
+        nextSocket.onerror = () => {
           // Suppress unhandled error log when offline / server unreachable
         };
 
-        ws.onmessage = (event) => {
+        nextSocket.onmessage = (event) => {
+          if (disposed || ws !== nextSocket) return;
           try {
             const msg = JSON.parse(event.data);
             if (
@@ -2203,17 +2293,29 @@ export const App: React.FC = () => {
               msg.type === 'unlinkDir'
             ) {
               const paths: string[] = Array.isArray(msg.paths) ? msg.paths : [];
-              loadVaultIndex().catch(() => {});
-              scheduleIndexRefresh(true, 200);
-              // If the currently open file was modified externally (not by our own save), reload it
+              const hashes: Record<string, string> =
+                msg.hashes && typeof msg.hashes === 'object' ? msg.hashes : {};
+
+              loadVaultIndexRef.current().catch(() => {});
+              scheduleIndexRefreshRef.current(true, 200);
+
+              // If the currently open file was modified externally (not by our own save), reconcile/reload it
               const currentPath = activePathRef.current;
               if (currentPath && paths.includes(currentPath)) {
+                const eventHash = hashes[currentPath];
+                const isDeterministicHashEcho = Boolean(
+                  eventHash &&
+                    (syncEngine.isOwnEcho(currentPath, eventHash) ||
+                      eventHash === activeNoteRef.current?.contentHash)
+                );
                 const selfWriteTime = recentSelfWritesRef.current.get(currentPath) || 0;
                 const isWithinSelfWriteWindow = Date.now() - selfWriteTime < 3000;
                 const isRecentLocalSave = Date.now() - lastLocalSaveTimeRef.current < 3000;
                 const isActivelyUploading = isUploadingAttachmentRef.current;
 
-                if (isWithinSelfWriteWindow || isRecentLocalSave || isActivelyUploading) {
+                if (isDeterministicHashEcho) {
+                  clientLogger.debug('sync', `Echo suppressed for active note "${currentPath}" (contentHash match).`);
+                } else if (isWithinSelfWriteWindow || isRecentLocalSave || isActivelyUploading) {
                   clientLogger.debug('sync', `Echo suppressed for active note "${currentPath}" (within self-write window).`);
                 } else if (
                   saveStateRef.current === 'dirty' ||
@@ -2226,10 +2328,10 @@ export const App: React.FC = () => {
                     'sync',
                     `External change detected on active note "${currentPath}" while editing: reconciling base mtime.`
                   );
-                  reconcileActiveNoteOnFocus();
+                  reconcileActiveNoteOnFocusRef.current();
                 } else {
                   clientLogger.info('sync', `External change detected on open note "${currentPath}". Reloading.`);
-                  openNoteByPath(currentPath);
+                  openNoteByPathRef.current(currentPath);
                 }
               }
             }
@@ -2238,11 +2340,17 @@ export const App: React.FC = () => {
           }
         };
 
-        ws.onclose = (ev) => {
+        nextSocket.onclose = (ev) => {
+          if (ws === nextSocket) {
+            ws = null;
+          }
+          if (disposed) return;
           clientLogger.debug('websocket', `WebSocket closed (code=${ev.code}, clean=${ev.wasClean})`);
           setWsConnected(false);
-          if (!disposed && (typeof navigator === 'undefined' || navigator.onLine)) {
-            reconnectTimer = setTimeout(connectWs, 3500);
+          if (typeof navigator === 'undefined' || navigator.onLine) {
+            const delayMs = computeExponentialBackoffMs(wsReconnectAttempt);
+            wsReconnectAttempt += 1;
+            reconnectTimer = setTimeout(connectWs, delayMs);
           }
         };
       } catch {
@@ -2253,22 +2361,22 @@ export const App: React.FC = () => {
     connectWs();
 
     const handleOnline = () => {
+      wsReconnectAttempt = 0;
       connectWs();
-      syncEngine.checkConnectionAndSync();
     };
     window.addEventListener('online', handleOnline);
 
     return () => {
       disposed = true;
       window.removeEventListener('online', handleOnline);
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (ws) {
-        try {
-          ws.close();
-        } catch {}
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
       }
+      cleanupSocket(ws);
+      ws = null;
     };
-  }, [authenticated, loadVaultIndex, scheduleIndexRefresh, openNoteByPath, reconcileActiveNoteOnFocus]);
+  }, [authenticated]);
 
   // Ingest handler for incoming Web Share Target items & focus/visibility reconciliation while app is running
   useEffect(() => {
@@ -2352,10 +2460,15 @@ export const App: React.FC = () => {
               bytes: (currentPayload.rawContent || currentPayload.body || '').length,
             });
 
+            const currentExpectedHash =
+              syncEngine.getLastSavedHash(path) ||
+              (activeNoteRef.current?.path === path ? activeNoteRef.current.contentHash : undefined);
+
             const saved = await syncEngine.saveNote({
               path,
               ...currentPayload,
               baseMtime: currentBaseMtime,
+              expectedHash: currentExpectedHash,
               explicitClear: explicitUserClearRef.current,
             });
 
@@ -2367,8 +2480,10 @@ export const App: React.FC = () => {
               lastKnownServerMtimeRef.current.set(saved.path, serverMtime);
             }
             const effectiveUpdatedAt = typeof serverMtime === 'number' ? serverMtime : saved.updatedAt;
+            const effectiveHash = saved.contentHash || syncEngine.getLastSavedHash(saved.path);
             clientLogger.debug('sync', `Saved "${saved.path}" in ${finishTime - now}ms`, {
               updatedAt: effectiveUpdatedAt,
+              contentHash: effectiveHash?.slice(0, 8),
             });
 
             // Update activeNoteRef immediately if note path still matches
@@ -2380,6 +2495,7 @@ export const App: React.FC = () => {
                 tags: saved.tags,
                 headings: saved.headings,
                 updatedAt: effectiveUpdatedAt,
+                ...(effectiveHash ? { contentHash: effectiveHash } : {}),
               };
             }
 
@@ -2393,6 +2509,7 @@ export const App: React.FC = () => {
                     tags: saved.tags,
                     headings: saved.headings,
                     updatedAt: effectiveUpdatedAt,
+                    ...(effectiveHash ? { contentHash: effectiveHash } : {}),
                   }
                 : prev
             );

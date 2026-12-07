@@ -59,8 +59,22 @@ export interface SaveNotePayload {
   body?: string;
   properties?: FrontmatterProperty[];
   baseMtime?: number;
+  expectedHash?: string;
   forceOverwrite?: boolean;
   explicitClear?: boolean;
+}
+
+/**
+ * Exponential backoff with ±20% jitter: 2s -> 4s -> 8s -> 16s -> 30s (cap).
+ */
+export function computeExponentialBackoffMs(
+  attempt: number,
+  randomFn: () => number = Math.random
+): number {
+  const safeAttempt = Math.max(0, Math.floor(attempt));
+  const baseMs = Math.min(30000, 2000 * Math.pow(2, safeAttempt));
+  const jitterFactor = 0.8 + randomFn() * 0.4; // [0.8, 1.2] (±20%)
+  return Math.round(baseMs * jitterFactor);
 }
 
 export function isFastForwardCompatible(
@@ -97,7 +111,8 @@ class SyncEngine {
   private isSyncing = false;
   private syncedAttachmentFolders: string[] = ['attachments'];
   private blobUrls = new Map<string, string>();
-  private reconnectTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryAttempt = 0;
   private inFlightSaveByPath = new Map<string, Promise<NoteData>>();
   private pendingSaveByPath = new Map<
     string,
@@ -107,9 +122,68 @@ class SyncEngine {
     }
   >();
   private lastServerMtimeByPath = new Map<string, number>();
+  private lastSavedHashByPath = new Map<string, string>();
+  private handleWindowOnline = () => {
+    this.resetRetryBackoff();
+    this.checkConnectionAndSync().catch(() => {});
+  };
+  private handleWindowOffline = () => {
+    this.setSyncState('offline');
+  };
 
   public getLastServerMtime(path: string): number | undefined {
     return this.lastServerMtimeByPath.get(path);
+  }
+
+  public getLastSavedHash(path: string): string | undefined {
+    return this.lastSavedHashByPath.get(path);
+  }
+
+  public getRetryAttempt(): number {
+    return this.retryAttempt;
+  }
+
+  public resetRetryBackoff(): void {
+    this.retryAttempt = 0;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  public recordServerRevision(note: Pick<NoteData, 'path' | 'updatedAt' | 'contentHash'>): void {
+    if (typeof note.updatedAt === 'number' && note.updatedAt > 0) {
+      this.lastServerMtimeByPath.set(note.path, note.updatedAt);
+    }
+    if (typeof note.contentHash === 'string' && note.contentHash.length > 0) {
+      this.lastSavedHashByPath.set(note.path, note.contentHash);
+    }
+  }
+
+  public isOwnEcho(path: string, serverHash?: string | null): boolean {
+    if (!serverHash) return false;
+    const savedHash = this.lastSavedHashByPath.get(path);
+    return Boolean(savedHash && savedHash === serverHash);
+  }
+
+  private scheduleReconnectProbe(): void {
+    if (typeof window === 'undefined') return;
+    if (this.reconnectTimer) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    const delayMs = computeExponentialBackoffMs(this.retryAttempt);
+    this.retryAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.onLine &&
+        this.syncState === 'offline' &&
+        !this.isSyncing
+      ) {
+        this.checkConnectionAndSync().catch(() => {});
+      }
+    }, delayMs);
   }
 
   constructor() {
@@ -133,25 +207,9 @@ class SyncEngine {
       }
     } catch {}
 
-    // Monitor browser online/offline events
-    window.addEventListener('online', () => {
-      this.checkConnectionAndSync();
-    });
-    window.addEventListener('offline', () => {
-      this.setSyncState('offline');
-    });
-
-    // Periodic reconnect probe when browser reports online but syncState fell back to offline
-    this.reconnectTimer = setInterval(() => {
-      if (
-        typeof navigator !== 'undefined' &&
-        navigator.onLine &&
-        this.syncState === 'offline' &&
-        !this.isSyncing
-      ) {
-        this.checkConnectionAndSync().catch(() => {});
-      }
-    }, 15000);
+    // Monitor browser online/offline events (using stable handler references)
+    window.addEventListener('online', this.handleWindowOnline);
+    window.addEventListener('offline', this.handleWindowOffline);
 
     // Initial check
     this.checkConnectionAndSync();
@@ -267,9 +325,7 @@ class SyncEngine {
     const normServer = (item.serverNote.body || '').replace(/\r\n/g, '\n').trim();
     if (normLocal === normServer) {
       clientLogger.info('sync', `[addOrUpdateConflict] Identical body on "${item.path}", silently adopting server mtime.`);
-      if (typeof item.serverNote.updatedAt === 'number') {
-        this.lastServerMtimeByPath.set(item.path, item.serverNote.updatedAt);
-      }
+      this.recordServerRevision(item.serverNote);
       this.localDb.putNote(item.serverNote).catch(() => {});
       this.localDb.removeOutboxMutation(item.id).catch(() => {});
       return;
@@ -285,20 +341,17 @@ class SyncEngine {
             body: item.localBody,
             properties: item.localProperties,
             baseMtime: item.serverNote.updatedAt,
+            expectedHash: item.serverNote.contentHash,
             forceOverwrite: true,
           })
           .then((saved) => {
-            if (typeof saved.updatedAt === 'number') {
-              this.lastServerMtimeByPath.set(saved.path, saved.updatedAt);
-            }
+            this.recordServerRevision(saved);
             return this.localDb.putNote(saved);
           })
           .catch(() => {});
         this.localDb.removeOutboxMutation(item.id).catch(() => {});
       } else {
-        if (typeof item.serverNote.updatedAt === 'number') {
-          this.lastServerMtimeByPath.set(item.path, item.serverNote.updatedAt);
-        }
+        this.recordServerRevision(item.serverNote);
         this.localDb.putNote(item.serverNote).catch(() => {});
         this.localDb.removeOutboxMutation(item.id).catch(() => {});
       }
@@ -349,8 +402,9 @@ class SyncEngine {
     }
 
     try {
-      const status = await api.checkAuthStatus(3000);
+      const status = await api.checkAuthStatus(4500);
       if (status.authenticated || status.authRequired === false) {
+        this.resetRetryBackoff();
         if (this.syncState === 'offline') {
           this.setSyncState('online');
         }
@@ -362,9 +416,142 @@ class SyncEngine {
       }
     } catch {
       this.setSyncState('offline');
+      this.scheduleReconnectProbe();
       return false;
     }
     return false;
+  }
+
+  /**
+   * Unified per-mutation server flush for `save_note` outbox items.
+   * Used by both `saveNote()` (online immediate flush) and `flushOutbox()` (offline replay)
+   * so there are never two competing write paths.
+   */
+  private async flushSaveMutation(
+    m: OutboxMutation,
+    fallbackNote?: NoteData
+  ): Promise<{ saved?: NoteData; networkFailed?: boolean; conflicted?: boolean }> {
+    const latestLocalNote = await this.localDb.getNote(m.path);
+    const bodyToSend = latestLocalNote ? latestLocalNote.body : (m.body ?? '');
+    const propsToSend = latestLocalNote ? latestLocalNote.properties : (m.properties ?? []);
+    const rawToSend = m.rawContent ?? latestLocalNote?.rawContent;
+
+    // Legacy baseMtime=0 outbox hygiene: recover known serverHash/mtime from cache when missing
+    const effectiveExpectedHash =
+      m.expectedHash ||
+      this.lastSavedHashByPath.get(m.path) ||
+      latestLocalNote?.contentHash ||
+      undefined;
+    const effectiveBaseMtime =
+      m.baseMtime && m.baseMtime > 0
+        ? m.baseMtime
+        : (this.lastServerMtimeByPath.get(m.path) ??
+          (latestLocalNote?.updatedAt && latestLocalNote.updatedAt > 0 ? latestLocalNote.updatedAt : 0));
+
+    try {
+      const saved = await rawApi.saveNote({
+        path: m.path,
+        body: bodyToSend,
+        properties: propsToSend,
+        rawContent: rawToSend,
+        baseMtime: effectiveBaseMtime,
+        expectedHash: effectiveExpectedHash,
+        forceOverwrite: Boolean(m.forceOverwrite),
+        explicitClear: m.explicitClear,
+      });
+
+      this.resetRetryBackoff();
+      this.recordServerRevision(saved);
+
+      // Delete the outbox entry ONLY if no newer edit arrived while this request was in flight
+      const removed = await this.localDb.removeOutboxMutationIfRevision(m.id, m.revision);
+      if (removed) {
+        await this.localDb.putNote(saved);
+      }
+      return { saved };
+    } catch (err: any) {
+      if (err instanceof ApiConflictError) {
+        const localBody = latestLocalNote?.body ?? m.body ?? '';
+        const localProps = latestLocalNote?.properties ?? m.properties ?? [];
+
+        // 1. Content equality check (including trimmed body equality)
+        const trimmedLocal = localBody.replace(/\r\n/g, '\n').trim();
+        const trimmedServer = (err.serverNote.body || '').replace(/\r\n/g, '\n').trim();
+        if (trimmedLocal === trimmedServer || this.isContentIdentical(localBody, localProps, err.serverNote)) {
+          clientLogger.info('sync', `[Sync Write] Content of "${m.path}" is identical to server version. Silently updating local cache and dropping mutation.`);
+          this.recordServerRevision(err.serverNote);
+          await this.localDb.putNote(err.serverNote);
+          await this.localDb.removeOutboxMutationIfRevision(m.id, m.revision);
+          return { saved: err.serverNote };
+        }
+
+        // 2. Empty local version protection (avoid wiping server note)
+        if (trimmedLocal === '' && trimmedServer.length > 0 && !m.explicitClear) {
+          clientLogger.warn('sync', `[Sync Write] Empty local version detected for "${m.path}" while server has content. Suppressing conflict and adopting server version.`);
+          this.recordServerRevision(err.serverNote);
+          await this.localDb.putNote(err.serverNote);
+          await this.localDb.removeOutboxMutationIfRevision(m.id, m.revision);
+          return { saved: err.serverNote };
+        }
+
+        // 3. Fast-forward auto-resolution
+        const ff = isFastForwardCompatible(localBody, err.serverNote.body);
+        if (ff.compatible) {
+          if (ff.winner === 'local') {
+            clientLogger.info('sync', `[Sync Write] Fast-forward compatible on "${m.path}" (local is ahead). Overwriting server.`);
+            const saved = await rawApi.saveNote({
+              path: m.path,
+              body: localBody,
+              properties: localProps,
+              rawContent: rawToSend,
+              baseMtime: err.serverNote.updatedAt,
+              expectedHash: err.serverNote.contentHash,
+              forceOverwrite: true,
+            });
+            this.resetRetryBackoff();
+            this.recordServerRevision(saved);
+            const removed = await this.localDb.removeOutboxMutationIfRevision(m.id, m.revision);
+            if (removed) {
+              await this.localDb.putNote(saved);
+            }
+            return { saved };
+          } else {
+            clientLogger.info('sync', `[Sync Write] Fast-forward compatible on "${m.path}" (server is ahead). Adopting server version.`);
+            this.recordServerRevision(err.serverNote);
+            await this.localDb.putNote(err.serverNote);
+            await this.localDb.removeOutboxMutationIfRevision(m.id, m.revision);
+            return { saved: err.serverNote };
+          }
+        }
+
+        // 4. Genuine conflict: pause outbox entry immediately so it never replays in a loop
+        await this.localDb.markOutboxMutationStatus(m.id, 'conflict');
+        clientLogger.warn('sync', `[Sync Write] Conflict on "${m.path}": paused outbox mutation and queuing in ConflictModal.`);
+        this.addOrUpdateConflict({
+          id: m.id,
+          path: m.path,
+          localBody,
+          localProperties: localProps,
+          localTimestamp: m.timestamp,
+          serverNote: err.serverNote,
+        });
+        if (fallbackNote) {
+          throw err;
+        }
+        return { conflicted: true };
+      }
+
+      if (err instanceof ApiHttpError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 408) {
+        console.warn(`[Knowmesh Sync] Dropping non-retryable mutation ${m.id} (HTTP ${err.status}):`, err);
+        await this.localDb.removeOutboxMutation(m.id);
+        return { saved: fallbackNote };
+      }
+
+      console.warn(`[Knowmesh Sync] Server unreachable during save for "${m.path}", keeping pending in outbox:`, err);
+      this.setSyncState('offline');
+      this.scheduleReconnectProbe();
+      return { saved: fallbackNote, networkFailed: true };
+    }
   }
 
   // --- Outbox Processing & Reconnect ---
@@ -378,27 +565,18 @@ class SyncEngine {
         continue;
       }
 
+      // Never race against an active per-path save already in flight
+      if (m.type === 'save_note' && this.inFlightSaveByPath.has(m.path)) {
+        continue;
+      }
+
       try {
         if (m.type === 'save_note') {
-          // Always read the latest note data from local IndexedDB so all edits made offline
-          // (whether via body, raw editor, or frontmatter) are sent to the server.
-          const latestLocalNote = await this.localDb.getNote(m.path);
-          const bodyToSend = latestLocalNote ? latestLocalNote.body : (m.body ?? '');
-          const propsToSend = latestLocalNote ? latestLocalNote.properties : (m.properties ?? []);
-          const rawToSend = latestLocalNote?.rawContent;
-
-          const saved = await rawApi.saveNote({
-            path: m.path,
-            body: bodyToSend,
-            properties: propsToSend,
-            rawContent: rawToSend,
-            baseMtime: m.baseMtime ?? 0,
-            forceOverwrite: false,
-          });
-          if (typeof saved.updatedAt === 'number') {
-            this.lastServerMtimeByPath.set(saved.path, saved.updatedAt);
+          const result = await this.flushSaveMutation(m);
+          if (result.networkFailed) {
+            break;
           }
-          await this.localDb.putNote(saved);
+          continue;
         } else if (m.type === 'create_folder') {
           await rawApi.createFolder(m.path);
         } else if (m.type === 'rename' && m.newPath) {
@@ -407,81 +585,10 @@ class SyncEngine {
           await rawApi.deleteEntry(m.path);
         }
 
-        // Mutation succeeded on server, remove from outbox
+        // Non-save mutation succeeded on server, remove from outbox
         await this.localDb.removeOutboxMutation(m.id);
       } catch (err: any) {
-        if (err instanceof ApiConflictError) {
-          const latestLocalNote = await this.localDb.getNote(m.path);
-          const localBody = latestLocalNote?.body ?? m.body ?? '';
-          const localProps = latestLocalNote?.properties ?? m.properties ?? [];
-
-          // 1. Content equality check (including trimmed body equality)
-          const trimmedLocal = localBody.replace(/\r\n/g, '\n').trim();
-          const trimmedServer = (err.serverNote.body || '').replace(/\r\n/g, '\n').trim();
-          if (trimmedLocal === trimmedServer || this.isContentIdentical(localBody, localProps, err.serverNote)) {
-            clientLogger.info('sync', `[Outbox Replay] Content of "${m.path}" is identical to server version. Silently updating local cache and dropping mutation.`);
-            if (typeof err.serverNote.updatedAt === 'number') {
-              this.lastServerMtimeByPath.set(m.path, err.serverNote.updatedAt);
-            }
-            await this.localDb.putNote(err.serverNote);
-            await this.localDb.removeOutboxMutation(m.id);
-            continue;
-          }
-
-          // 2. Empty local version protection (avoid wiping server note)
-          if (trimmedLocal === '' && trimmedServer.length > 0 && !m.explicitClear) {
-            clientLogger.warn('sync', `[Outbox Replay] Empty local version detected for "${m.path}" while server has content. Suppressing conflict and adopting server version.`);
-            if (typeof err.serverNote.updatedAt === 'number') {
-              this.lastServerMtimeByPath.set(m.path, err.serverNote.updatedAt);
-            }
-            await this.localDb.putNote(err.serverNote);
-            await this.localDb.removeOutboxMutation(m.id);
-            continue;
-          }
-
-          // 3. Fast-forward auto-resolution
-          const ff = isFastForwardCompatible(localBody, err.serverNote.body);
-          if (ff.compatible) {
-            if (ff.winner === 'local') {
-              clientLogger.info('sync', `[Outbox Replay] Fast-forward compatible on "${m.path}" (local is ahead). Overwriting server.`);
-              const saved = await rawApi.saveNote({
-                path: m.path,
-                body: localBody,
-                properties: localProps,
-                rawContent: latestLocalNote?.rawContent,
-                baseMtime: err.serverNote.updatedAt,
-                forceOverwrite: true,
-              });
-              if (typeof saved.updatedAt === 'number') {
-                this.lastServerMtimeByPath.set(saved.path, saved.updatedAt);
-              }
-              await this.localDb.putNote(saved);
-              await this.localDb.removeOutboxMutation(m.id);
-              continue;
-            } else {
-              clientLogger.info('sync', `[Outbox Replay] Fast-forward compatible on "${m.path}" (server is ahead). Adopting server version.`);
-              if (typeof err.serverNote.updatedAt === 'number') {
-                this.lastServerMtimeByPath.set(m.path, err.serverNote.updatedAt);
-              }
-              await this.localDb.putNote(err.serverNote);
-              await this.localDb.removeOutboxMutation(m.id);
-              continue;
-            }
-          }
-
-          // 4. Genuine conflict: pause outbox entry immediately so it never replays in a loop
-          await this.localDb.markOutboxMutationStatus(m.id, 'conflict');
-          clientLogger.warn('sync', `[Outbox Replay] Conflict on "${m.path}": paused outbox mutation and queuing in ConflictModal.`);
-          this.addOrUpdateConflict({
-            id: m.id,
-            path: m.path,
-            localBody,
-            localProperties: localProps,
-            localTimestamp: m.timestamp,
-            serverNote: err.serverNote,
-          });
-        } else if (err instanceof ApiHttpError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 408) {
-          // Permanent client-side validation error (e.g., invalid path): remove invalid mutation so it doesn't block queue forever
+        if (err instanceof ApiHttpError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 408) {
           console.warn(`[Knowmesh Sync] Dropping non-retryable mutation ${m.id} (HTTP ${err.status}):`, err);
           await this.localDb.removeOutboxMutation(m.id);
         } else {
@@ -528,7 +635,13 @@ class SyncEngine {
       for (const [path, sEntry] of serverFileMap) {
         if (sEntry.type === 'markdown' && !pendingLocalPaths.has(path)) {
           const lNote = localNoteMap.get(path);
-          if (!lNote || sEntry.mtime > lNote.updatedAt) {
+          const hashMatches =
+            Boolean(sEntry.contentHash && lNote?.contentHash && sEntry.contentHash === lNote.contentHash) ||
+            this.isOwnEcho(path, sEntry.contentHash);
+          if (hashMatches) {
+            continue;
+          }
+          if (!lNote || sEntry.mtime > lNote.updatedAt || (sEntry.contentHash && lNote.contentHash && sEntry.contentHash !== lNote.contentHash)) {
             pathsToDownload.push(path);
           }
         }
@@ -546,6 +659,9 @@ class SyncEngine {
       for (let i = 0; i < pathsToDownload.length; i += chunkSize) {
         const chunk = pathsToDownload.slice(i, i + chunkSize);
         const { notes } = await api.getNotesBatch(chunk);
+        for (const n of notes) {
+          this.recordServerRevision(n);
+        }
         await this.localDb.putNotesBatch(notes);
       }
 
@@ -571,6 +687,7 @@ class SyncEngine {
         console.warn('[Knowmesh Sync] Attachment sync warning:', err);
       });
 
+      this.resetRetryBackoff();
       if (this.activeConflicts.length > 0) {
         this.setSyncState('conflict');
       } else {
@@ -579,6 +696,7 @@ class SyncEngine {
     } catch (err) {
       console.warn('[Knowmesh Sync] Sync failed:', err);
       this.setSyncState('offline');
+      this.scheduleReconnectProbe();
     } finally {
       this.isSyncing = false;
     }
@@ -717,15 +835,14 @@ class SyncEngine {
     if (navigator.onLine && this.syncState !== 'offline') {
       try {
         const serverNote = await rawApi.getNote(path);
-        if (typeof serverNote.updatedAt === 'number') {
-          this.lastServerMtimeByPath.set(serverNote.path, serverNote.updatedAt);
-        }
+        this.recordServerRevision(serverNote);
         if (!hasOutbox) {
           await this.localDb.putNote(serverNote);
           return serverNote;
         }
       } catch {
         this.setSyncState('offline');
+        this.scheduleReconnectProbe();
       }
     }
 
@@ -772,9 +889,11 @@ class SyncEngine {
         if (nextPending) {
           this.pendingSaveByPath.delete(targetPath);
           const serverMtime = this.lastServerMtimeByPath.get(targetPath);
+          const serverHash = this.lastSavedHashByPath.get(targetPath);
           const nextPayload: SaveNotePayload = {
             ...nextPending.payload,
             baseMtime: serverMtime ?? nextPending.payload.baseMtime,
+            expectedHash: serverHash ?? nextPending.payload.expectedHash,
           };
           const followUp = runSave(nextPayload);
           this.inFlightSaveByPath.set(targetPath, followUp);
@@ -866,108 +985,61 @@ class SyncEngine {
       };
     }
 
-    // Optimistically update local database
+    // Preserve last confirmed server contentHash on optimistic cache record until server confirms
+    const existingCached = await this.localDb.getNote(payload.path).catch(() => null);
+    const knownServerHash =
+      payload.expectedHash ||
+      this.lastSavedHashByPath.get(payload.path) ||
+      existingCached?.contentHash;
+    if (knownServerHash) {
+      updatedNote.contentHash = knownServerHash;
+    }
+
+    // Step 1: Optimistically update local database
     await this.localDb.putNote(updatedNote);
     await this.localDb.addEntryToTree(payload.path, 'file', updatedNote.isSendTarget);
 
-    // If online, try to persist to server directly
-    if (navigator.onLine && this.syncState !== 'offline') {
-      const knownServerMtime = this.lastServerMtimeByPath.get(payload.path);
-      const effectiveBaseMtime =
-        knownServerMtime !== undefined ? knownServerMtime : payload.baseMtime;
-      try {
-        const saved = await rawApi.saveNote({
-          ...payload,
-          baseMtime: effectiveBaseMtime,
-        });
-        if (typeof saved.updatedAt === 'number') {
-          this.lastServerMtimeByPath.set(saved.path, saved.updatedAt);
-        }
-        await this.localDb.putNote(saved);
-        return saved;
-      } catch (err: any) {
-        if (err instanceof ApiConflictError) {
-          const localBody = payload.body || '';
-          const localProps = payload.properties || [];
+    // Step 2: Upsert single pending save_note entry in IndexedDB outbox
+    const effectiveBaseMtime =
+      this.lastServerMtimeByPath.get(payload.path) ??
+      (payload.baseMtime && payload.baseMtime > 0 ? payload.baseMtime : undefined) ??
+      (existingCached?.updatedAt && existingCached.updatedAt > 0 ? existingCached.updatedAt : 0);
 
-          // 1. Content equality check (including trimmed body equality)
-          const trimmedLocal = localBody.replace(/\r\n/g, '\n').trim();
-          const trimmedServer = (err.serverNote.body || '').replace(/\r\n/g, '\n').trim();
-          if (trimmedLocal === trimmedServer || this.isContentIdentical(localBody, localProps, err.serverNote)) {
-            clientLogger.info('sync', `[Direct Save] Content of "${payload.path}" is identical to server version. Silently updating local cache.`);
-            if (typeof err.serverNote.updatedAt === 'number') {
-              this.lastServerMtimeByPath.set(payload.path, err.serverNote.updatedAt);
-            }
-            await this.localDb.putNote(err.serverNote);
-            return err.serverNote;
-          }
-
-          // 2. Empty local version protection (avoid wiping server note)
-          if (trimmedLocal === '' && trimmedServer.length > 0 && !payload.explicitClear) {
-            clientLogger.warn('sync', `[Direct Save] Empty local version detected for "${payload.path}" while server has content. Suppressing conflict and adopting server version.`);
-            if (typeof err.serverNote.updatedAt === 'number') {
-              this.lastServerMtimeByPath.set(payload.path, err.serverNote.updatedAt);
-            }
-            await this.localDb.putNote(err.serverNote);
-            return err.serverNote;
-          }
-
-          // 3. Fast-forward auto-resolution check
-          const ff = isFastForwardCompatible(localBody, err.serverNote.body);
-          if (ff.compatible) {
-            if (ff.winner === 'local') {
-              clientLogger.info('sync', `[Direct Save] Fast-forward compatible on "${payload.path}" (local is ahead). Retrying save with forceOverwrite.`);
-              const retried = await rawApi.saveNote({
-                ...payload,
-                baseMtime: err.serverNote.updatedAt,
-                forceOverwrite: true,
-              });
-              if (typeof retried.updatedAt === 'number') {
-                this.lastServerMtimeByPath.set(retried.path, retried.updatedAt);
-              }
-              await this.localDb.putNote(retried);
-              return retried;
-            } else {
-              clientLogger.info('sync', `[Direct Save] Fast-forward compatible on "${payload.path}" (server is ahead). Adopting server version.`);
-              if (typeof err.serverNote.updatedAt === 'number') {
-                this.lastServerMtimeByPath.set(payload.path, err.serverNote.updatedAt);
-              }
-              await this.localDb.putNote(err.serverNote);
-              return err.serverNote;
-            }
-          }
-
-          // 4. Genuine conflict: deduplicated add/update
-          clientLogger.warn('sync', `[Direct Save] Conflict on "${payload.path}": queuing in ConflictModal.`);
-          const conflictId = `save-${payload.path}-${Date.now()}`;
-          this.addOrUpdateConflict({
-            id: conflictId,
-            path: payload.path,
-            localBody,
-            localProperties: localProps,
-            localTimestamp: Date.now(),
-            serverNote: err.serverNote,
-          });
-          throw err;
-        }
-        console.warn(`[Knowmesh Sync] Server unreachable during save, switching to offline outbox:`, err);
-        this.setSyncState('offline');
-      }
-    }
-
-    // If offline or save failed without 409, queue in Outbox
-    const mutation: OutboxMutation = {
+    const queued = await this.localDb.addOutboxMutation({
       id: generateMutationId('save', payload.path),
       type: 'save_note',
       path: payload.path,
+      rawContent: payload.rawContent,
       body: updatedNote.body,
       properties: updatedNote.properties,
-      baseMtime: this.lastServerMtimeByPath.get(payload.path) ?? payload.baseMtime ?? 0,
+      baseMtime: effectiveBaseMtime,
+      expectedHash: knownServerHash,
       timestamp: Date.now(),
       explicitClear: payload.explicitClear,
+      forceOverwrite: payload.forceOverwrite,
       status: 'pending',
-    };
-    await this.localDb.addOutboxMutation(mutation);
+    });
+
+    // Step 3: If online and not paused in conflict, flush through the unified write worker
+    if (navigator.onLine && this.syncState !== 'offline' && queued?.status !== 'conflict') {
+      const mutationToFlush: OutboxMutation = queued || {
+        id: generateMutationId('save', payload.path),
+        type: 'save_note',
+        path: payload.path,
+        rawContent: payload.rawContent,
+        body: updatedNote.body,
+        properties: updatedNote.properties,
+        baseMtime: effectiveBaseMtime,
+        expectedHash: knownServerHash,
+        timestamp: Date.now(),
+        explicitClear: payload.explicitClear,
+        forceOverwrite: payload.forceOverwrite,
+        status: 'pending',
+      };
+      const result = await this.flushSaveMutation(mutationToFlush, updatedNote);
+      return result.saved || updatedNote;
+    }
+
     return updatedNote;
   }
 
@@ -1161,25 +1233,20 @@ class SyncEngine {
         body: conflict.localBody,
         properties: conflict.localProperties,
         baseMtime: conflict.serverNote.updatedAt,
+        expectedHash: conflict.serverNote.contentHash,
         forceOverwrite: true,
       });
-      if (typeof saved.updatedAt === 'number') {
-        this.lastServerMtimeByPath.set(saved.path, saved.updatedAt);
-      }
+      this.recordServerRevision(saved);
       await this.localDb.putNote(saved);
       await this.localDb.removeOutboxMutationsForPath(conflict.path);
     } else if (resolution === 'keep_server') {
       // Overwrite local DB with server version and drop mutation
-      if (typeof conflict.serverNote.updatedAt === 'number') {
-        this.lastServerMtimeByPath.set(conflict.path, conflict.serverNote.updatedAt);
-      }
+      this.recordServerRevision(conflict.serverNote);
       await this.localDb.putNote(conflict.serverNote);
       await this.localDb.removeOutboxMutationsForPath(conflict.path);
     } else if (resolution === 'keep_both') {
       // 1. Accept server note for original path
-      if (typeof conflict.serverNote.updatedAt === 'number') {
-        this.lastServerMtimeByPath.set(conflict.path, conflict.serverNote.updatedAt);
-      }
+      this.recordServerRevision(conflict.serverNote);
       await this.localDb.putNote(conflict.serverNote);
       await this.localDb.removeOutboxMutationsForPath(conflict.path);
 

@@ -449,12 +449,13 @@ export function createApp(
 
   app.post('/api/vault/note', requireAuth, (req, res) => {
     try {
-      const { path: notePath, content, properties, body, baseMtime, forceOverwrite, rawContent } = req.body as {
+      const { path: notePath, content, properties, body, baseMtime, expectedHash, forceOverwrite, rawContent } = req.body as {
         path?: string;
         content?: string;
         properties?: any[];
         body?: string;
         baseMtime?: number;
+        expectedHash?: string;
         forceOverwrite?: boolean;
         rawContent?: string;
       };
@@ -463,30 +464,32 @@ export function createApp(
         return;
       }
 
-      // Conflict detection for offline sync
-      if (!forceOverwrite && typeof baseMtime === 'number') {
-        const existing = vaultService.getNoteOrNull(notePath);
-        if (existing && Math.abs(existing.updatedAt - baseMtime) > 50) {
-          const isIdentical = vaultService.isContentIdentical(existing, { content, properties, body, rawContent });
-          if (isIdentical) {
-            serverLogger.info('vault', `Content of "${notePath}" is identical despite baseMtime drift (${baseMtime} vs ${existing.updatedAt}). 409 Conflict suppressed.`);
-            res.json(existing);
-            return;
-          }
-          serverLogger.warn('vault', `Conflict detected on "${notePath}": baseMtime=${baseMtime} vs serverMtime=${existing.updatedAt} (diff=${Math.abs(existing.updatedAt - baseMtime)}ms)`);
-          res.status(409).json({
-            error: 'Conflict',
-            message: 'Die Notiz wurde zwischenzeitlich auf dem Server geändert.',
-            serverNote: existing,
-          });
-          return;
-        }
-      }
-
-      const note = vaultService.saveNote(notePath, { content, properties, body, rawContent, baseMtime, forceOverwrite });
-      serverLogger.info('vault', `Saved note "${notePath}" (mtime=${note.updatedAt})`);
+      const note = vaultService.saveNote(notePath, {
+        content,
+        properties,
+        body,
+        rawContent,
+        baseMtime,
+        expectedHash,
+        forceOverwrite,
+      });
+      serverLogger.info('vault', `Saved note "${notePath}" (mtime=${note.updatedAt}, hash=${note.contentHash?.slice(0, 8) || 'n/a'})`);
       res.json(note);
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.statusCode === 409 && err?.serverNote) {
+        serverLogger.warn(
+          'vault',
+          `Conflict detected on "${req.body?.path}": expectedHash=${req.body?.expectedHash?.slice(0, 8) || 'none'} vs serverHash=${err.serverHash?.slice(0, 8) || 'n/a'}`
+        );
+        res.status(409).json({
+          error: 'Conflict',
+          message: 'Die Notiz wurde zwischenzeitlich auf dem Server geändert.',
+          serverNote: err.serverNote,
+          serverUpdatedAt: err.serverUpdatedAt ?? err.serverNote.updatedAt,
+          serverHash: err.serverHash ?? err.serverNote.contentHash,
+        });
+        return;
+      }
       res.status(500).json({ error: (err as Error).message });
     }
   });
@@ -1471,13 +1474,19 @@ if (process.env.NODE_ENV !== 'test') {
 
   // Broadcast batched file watcher events to all connected WebSocket clients
   vaultService.startWatcher((batch) => {
+    const hashes: Record<string, string> = {};
     for (const p of batch.paths) {
       aiService.clearFailedPath(p);
+      const cachedNote = vaultService.getNoteOrNull(p);
+      if (cachedNote?.contentHash) {
+        hashes[p] = cachedNote.contentHash;
+      }
     }
     serverLogger.debug('websocket', `Broadcasting vault:changed batch: ${batch.paths.length} paths (structural=${batch.structural})`);
     const payload = JSON.stringify({
       type: 'vault:changed',
       paths: batch.paths,
+      hashes,
       structural: batch.structural,
       timestamp: Date.now(),
     });

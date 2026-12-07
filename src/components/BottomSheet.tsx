@@ -151,7 +151,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
-  if (!isOpen || typeof document === 'undefined') {
+  if (!isOpen || typeof document === 'undefined' || !document.body) {
     return null;
   }
 

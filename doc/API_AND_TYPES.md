@@ -140,13 +140,15 @@ export interface NotePayload {
   tags: string[];             // Kombinierte Tags aus Frontmatter + Inline-#tags (ohne #)
   headings: NoteHeading[];    // Überschriften für Gliederung / Outline
   mtime: number;              // Zeitstempel der Datei
+  contentHash?: string;       // Kanonischer SHA-256-Hex-Digest über \n-normalisierten Dateiinhalt
 }
 
 export interface NoteSaveRequest {
   path: string;
   body: string;               // Markdown-Text ohne Frontmatter
   properties: FrontmatterProperty[]; // Wird mit serializeNote() vor dem Schreiben zu YAML zusammengefügt
-  baseMtime?: number;         // Server-mtime vor der lokalen Bearbeitung (zur Konflikterkennung)
+  baseMtime?: number;         // Legacy-Fallback: Server-mtime vor der lokalen Bearbeitung
+  expectedHash?: string;      // Autoritativer SHA-256-contentHash der letzten bestätigten Server-Revision
   forceOverwrite?: boolean;   // Erzwingt das Überschreiben trotz Konflikt
   explicitClear?: boolean;    // Kennzeichnet gewolltes Leeren des Inhalts (schützt vor versehentlichem Überschreiben bei Ladeverzögerung)
 }

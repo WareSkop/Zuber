@@ -13,7 +13,7 @@ import {
   refactorCanvasContent,
   isNoteSendTarget,
 } from '../shared/markdownUtils';
-import { VaultService, ensureDemoVaultSeeded } from './vaultService';
+import { VaultService, ensureDemoVaultSeeded, computeContentHash } from './vaultService';
 import { ensureTlsCredentials } from './tls';
 import { ConfigService } from './configService';
 import { createSessionToken, verifySessionToken } from './auth';
@@ -1751,6 +1751,77 @@ gantt_links:
         ]);
       } finally {
         fs.rmSync(ganttTmp, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('Content-Hash Conflict Detection & Idempotent Saves', () => {
+    it('caches contentHash in getNote/saveNote/getSyncManifest and normalizes CRLF', () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zuber-hash-test-'));
+      try {
+        const svc = new VaultService(tmp);
+        const saved = svc.saveNote('HashNote.md', { body: 'Line 1\nLine 2' });
+        expect(saved.contentHash).toBe(computeContentHash('Line 1\nLine 2'));
+        expect(computeContentHash('Line 1\r\nLine 2')).toBe(saved.contentHash);
+
+        const manifest = svc.getSyncManifest();
+        const entry = manifest.find((m) => m.path === 'HashNote.md');
+        expect(entry?.contentHash).toBe(saved.contentHash);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('returns 200 OK (idempotent no-op) for identical content even when expectedHash and baseMtime are outdated', () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zuber-idempotent-test-'));
+      try {
+        const svc = new VaultService(tmp);
+        const initial = svc.saveNote('Idempotent.md', { body: 'Same content' });
+
+        // Outdated expectedHash + stale baseMtime=0, but identical body -> must NOT throw 409
+        const res = svc.saveNote('Idempotent.md', {
+          body: 'Same content',
+          expectedHash: '0000000000000000000000000000000000000000000000000000000000000000',
+          baseMtime: 0,
+        });
+        expect(res.contentHash).toBe(initial.contentHash);
+        expect(res.updatedAt).toBe(initial.updatedAt);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('throws 409 Conflict with serverHash and serverNote on mismatched expectedHash with different content', () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zuber-conflict-hash-test-'));
+      try {
+        const svc = new VaultService(tmp);
+        const initial = svc.saveNote('Conflict.md', { body: 'Server version' });
+
+        let caught: any;
+        try {
+          svc.saveNote('Conflict.md', {
+            body: 'Divergent client version',
+            expectedHash: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+            baseMtime: initial.updatedAt,
+          });
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeDefined();
+        expect(caught.statusCode).toBe(409);
+        expect(caught.serverHash).toBe(initial.contentHash);
+        expect(caught.serverNote?.body).toBe('Server version');
+
+        // Matching expectedHash succeeds even with completely stale baseMtime=0
+        const updated = svc.saveNote('Conflict.md', {
+          body: 'Valid client update',
+          expectedHash: initial.contentHash,
+          baseMtime: 0,
+        });
+        expect(updated.body).toBe('Valid client update');
+        expect(updated.contentHash).not.toBe(initial.contentHash);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
       }
     });
   });

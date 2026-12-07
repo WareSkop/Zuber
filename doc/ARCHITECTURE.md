@@ -156,24 +156,25 @@ Statt bei jedem Graph-Aufruf eine $O(N^2)$-Matrix über alle Notizen hinweg zu b
 - Erlaubt das gebündelte Abrufen mehrerer Markdown-Notizen über ein einzelnes Array von Pfaden (`{ paths: string[] }`).
 - Alle angeforderten Notizen werden direkt aus dem In-Memory-Index (`this.notes`) in Millisekunden zurückgegeben (`{ notes: NoteData[] }`).
 
-### Konflikterkennung & HTTP 409 Conflict (`POST /api/vault/note`)
-- Client-Requests können `baseMtime?: number` und `forceOverwrite?: boolean` übergeben.
-- Existiert die Datei auf dem Server bereits und weicht `baseMtime` um mehr als 50 ms vom aktuellen Server-Stand (`updatedAt`) ab, lehnt der Server das Überschreiben ab und antwortet mit **HTTP `409 Conflict`**:
+### Konflikterkennung (`contentHash` / `expectedHash`) & HTTP 409 Conflict (`POST /api/vault/note`)
+- `VaultService` berechnet für jede indizierte `.md`-, `.canvas`- und `.base`-Datei einmalig beim Parsen bzw. Speichern einen kanonischen SHA-256-Hash (`computeContentHash` über `\r\n` $\rightarrow$ `\n`-normalisierten Inhalt) und hält `contentHash` im In-Memory-Index sowie im `SyncManifestEntry` vor ($O(1)$ ohne zusätzliche Festplattenzugriffe).
+- **Idempotente No-Op-Regel:** Stimmt der eingehende Inhalt (`incomingHash`) mit dem aktuellen `currentServerHash` überein, antwortet `POST /api/vault/note` sofort mit **HTTP `200 OK`** und dem aktuellen `NotePayload` (ohne unnötigen Schreibvorgang und niemals mit `409 Conflict`).
+- **Autoritative Hash-Prüfung:** Übergibt der Client `expectedHash` (und `forceOverwrite !== true`), wird ein Konflikt ausschließlich über `expectedHash !== currentServerHash` entschieden (vollständig immun gegen `baseMtime`-Clock-Drift). Nur Legacy-Clients ohne `expectedHash` fallen auf den `baseMtime`-Vergleich (> 50 ms) zurück. Bei echtem Konflikt liefert der Server **HTTP `409 Conflict`**:
   ```json
   {
     "error": "Conflict",
-    "serverNote": { "path": "Notiz.md", "updatedAt": 1792182000000, ... }
+    "serverNote": { "path": "Notiz.md", "updatedAt": 1792182000000, "contentHash": "..." },
+    "serverUpdatedAt": 1792182000000,
+    "serverHash": "..."
   }
   ```
-- Sendet der Client `forceOverwrite: true`, wird die Datei unabhängig von `baseMtime` überschrieben.
+- Sendet der Client `forceOverwrite: true`, wird die Datei unabhängig von `expectedHash` / `baseMtime` überschrieben.
 
-### Outbox-Verarbeitung, Post-Login-Sync & Reconnect (`flushOutbox()`, `notifyAuthenticatedOnline()`)
-- Nach erfolgreichem Login (`handleLogin`) oder positivem Auth-Check beim Start (`initAuth`) ruft das Frontend sofort `syncEngine.notifyAuthenticatedOnline()` auf, damit `SyncEngine` unmittelbar aus dem initialen `offline`-Zustand in den Online-Sync wechselt und auf neuen Geräten (z. B. neu verbundenes Chromebook) sofort den Server-Vault lädt.
-- Alle im Offline-Modus durchgeführten Datei- und Ordneroperationen (`save_note`, `create_folder`, `rename`, `delete`) werden in der lokalen IndexedDB-Outbox (`localDb.ts`) persistiert und über `localDb.reconcileTreeWithLocalState()` verlustfrei mit dem lokalen Dateibaum abgeglichen.
-- Bei Reconnect (`online`-Event, WebSocket-Open oder periodischer Reconnect-Probe) verarbeitet `syncEngine.flushOutbox()` die Warteschlange:
-  - Bei `save_note` holt der Sync-Engine stets das aktuellste Notizen-Objekt (`localDb.getNote(path)`), sodass alle offline getätigten Eingaben (`body`, `properties`, `rawContent`) vollständig übertragen werden.
-  - Mutationen werden erst nach erfolgreichem Server-HTTP 200 aus der Outbox gelöscht.
-  - Nach Abschluss der Outbox-Flutung erfolgt ein Delta-Manifest-Abgleich und das Frontend aktualisiert den Verzeichnisbaum (`loadVaultIndex()`).
+### Vereinheitlichte Schreib-Pipeline, deterministische Echo-Unterdrückung & Exponential Backoff (`syncEngine.ts`)
+- Alle Notiz-Speicherungen (sowohl online als auch offline) laufen über eine einzige serialisierte Pro-Pfad-Pipeline (`inFlightSaveByPath` / `pendingSaveByPath`): zuerst optimistisches Update in IndexedDB (`localDb.putNote`), dann Upsert eines einzigen ausstehenden `save_note`-Outbox-Eintrags pro Pfad (unter Erhalt von `expectedHash` / `baseMtime` und steigender `revision`), gefolgt vom sofortigen seriellen Flush im Online-Modus.
+- Nach einem erfolgreichen Server-Save werden `lastSavedHashByPath` und `lastServerMtimeByPath` aus der Server-Antwort aktualisiert und der Outbox-Eintrag nur dann entfernt, wenn während des Requests keine neuere lokale Revision eingetroffen ist.
+- **Deterministische Echo-Unterdrückung:** WebSocket-Broadcasts (`vault:changed`) übertragen eine `hashes`-Map (`path -> contentHash`). Stimmt der empfangene Hash mit `lastSavedHashByPath` oder `activeNote.contentHash` überein, wird der Self-Echo deterministisch und latenzunabhängig unterdrückt.
+- **Mobile Timeout-Stufen & Backoff:** Leichtgewichtige Liveness-Checks (`/api/auth/status`, `/api/health`) nutzen ein kurzes Timeout von `4500ms`, größere Vault-Sync-Payloads (`/api/vault/tree`, `/api/vault/graph`, `/api/vault/sync-manifest`, `/api/vault/notes-batch`, `/api/vault/note`) `15000ms` inkl. In-Flight-Deduplizierung. Reconnect-Probes und WebSocket-Reconnects nutzen Exponential Backoff mit ±20 % Jitter (`2s -> 4s -> 8s -> 16s`, max. `30s`) und sofortigem Reset bei `online` oder erfolgreicher Antwort.
 
 ### WebSocket Live-Tree Events
 - Der WebSocket-Server sendet bei jeder Dateiänderung im Vault Nachrichten vom Typ `vault:changed` (sowie chokidar-Events wie `add`, `unlink`, `addDir`, `unlinkDir`).

@@ -4891,7 +4891,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
 
   if (mode === 'reading') {
     return (
-      <>
+      <div key="reading-view" className="reading-view-wrapper">
         <div
           ref={readingContainerRef}
           className="reading-view-container markdown-rendered"
@@ -4904,12 +4904,12 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
         {contextMenuElement}
         {canvasModalElement}
         {hiddenFileInput}
-      </>
+      </div>
     );
   }
 
   return (
-    <div className="codemirror-editor-wrapper">
+    <div key="cm-view" className="codemirror-editor-wrapper">
       <div ref={editorContainerRef} className="cm-host" translate="no" />
       {contextMenuElement}
       {canvasModalElement}
