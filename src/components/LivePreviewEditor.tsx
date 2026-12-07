@@ -4909,7 +4909,8 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
   }
 
   return (
-    <div ref={editorContainerRef} className="codemirror-editor-wrapper">
+    <div className="codemirror-editor-wrapper">
+      <div ref={editorContainerRef} className="cm-host" translate="no" />
       {contextMenuElement}
       {canvasModalElement}
       {linkFileModalElement}

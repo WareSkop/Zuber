@@ -186,7 +186,7 @@ describe('Clock Drift Normalization & Fast-Forward Typing Resolution', () => {
   });
 
   describe('4. SyncEngine Request Serialization & Active Save Locks', () => {
-    it('chains consecutive saves on the same file path sequentially', async () => {
+    it('serializes and coalesces consecutive saves on the same file path via single-flight queue', async () => {
       const executionOrder: number[] = [];
 
       // Stub executeSaveNote to record execution order with artificial delay
@@ -215,9 +215,13 @@ describe('Clock Drift Normalization & Fast-Forward Typing Resolution', () => {
         const p2 = syncEngine.saveNote({ path: 'Sequential.md', body: 'v2', testId: 2 } as any);
         const p3 = syncEngine.saveNote({ path: 'Sequential.md', body: 'v3', testId: 3 } as any);
 
-        await Promise.all([p1, p2, p3]);
+        const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
 
-        expect(executionOrder).toEqual([1, 2, 3]);
+        // v1 executes first; v2 is coalesced into the latest pending payload (v3)
+        expect(executionOrder).toEqual([1, 3]);
+        expect(r1.body).toBe('v1');
+        expect(r2.body).toBe('v3');
+        expect(r3.body).toBe('v3');
       } finally {
         (syncEngine as any).executeSaveNote = originalSave;
       }

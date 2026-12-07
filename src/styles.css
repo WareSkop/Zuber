@@ -1747,6 +1747,10 @@ code {
 }
 
 /* CodeMirror 6 Live-Preview Obsidian Styling */
+.codemirror-editor-wrapper .cm-host {
+  width: 100%;
+}
+
 .codemirror-editor-wrapper .cm-editor {
   background: transparent;
   font-size: var(--km-font-size-editor, 16px);

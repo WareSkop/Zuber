@@ -1,0 +1,211 @@
+// @vitest-environment jsdom
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { ApiConflictError, getApiDefaultTimeoutMs, rawApi } from './api';
+import { syncEngine } from './sync/syncEngine';
+import { clientLogger, isBenignResizeObserverError } from './utils/logger';
+import type { NoteData } from '../shared/types';
+import type { OutboxMutation } from './sync/localDb';
+
+function makeServerNote(overrides: Partial<NoteData> = {}): NoteData {
+  return {
+    path: 'Testverzeichnis/Warte auf jemand.md',
+    name: 'Warte auf jemand',
+    rawContent: 'Server version content',
+    body: 'Server version content',
+    frontmatter: {},
+    properties: [],
+    links: [],
+    embeds: [],
+    tags: [],
+    headings: [],
+    updatedAt: 1700000005000,
+    ...overrides,
+  };
+}
+
+describe('Mobile Stability & Sync Hardening', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    clientLogger.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('protects index.html against Android Chrome Auto-Translate DOM mutations', () => {
+    const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+    expect(html).toMatch(/<html[^>]*translate="no"/);
+    expect(html).toMatch(/<meta[^>]*name="google"[^>]*content="notranslate"/);
+    expect(html).toMatch(/<body[^>]*translate="no"/);
+  });
+
+  it('filters harmless ResizeObserver loop errors in window error handler', () => {
+    expect(isBenignResizeObserverError('ResizeObserver loop completed with undelivered notifications.')).toBe(true);
+    expect(isBenignResizeObserverError('ResizeObserver loop limit exceeded')).toBe(true);
+    expect(isBenignResizeObserverError('TypeError: Cannot read properties of undefined')).toBe(false);
+
+    clientLogger.clear();
+    window.dispatchEvent(
+      new ErrorEvent('error', {
+        message: 'ResizeObserver loop completed with undelivered notifications.',
+      })
+    );
+    window.dispatchEvent(
+      new ErrorEvent('error', {
+        message: 'ResizeObserver loop limit exceeded',
+      })
+    );
+    expect(clientLogger.getEntries().filter((e) => e.category === 'window')).toHaveLength(0);
+
+    window.dispatchEvent(
+      new ErrorEvent('error', {
+        message: 'Real fatal error',
+      })
+    );
+    const windowErrors = clientLogger.getEntries().filter((e) => e.category === 'window');
+    expect(windowErrors).toHaveLength(1);
+    expect(windowErrors[0].message).toContain('Real fatal error');
+  });
+
+  it('uses 15000ms mobile timeout for vault sync endpoints and deduplicates concurrent GETs', async () => {
+    expect(getApiDefaultTimeoutMs('/api/vault/tree')).toBe(15000);
+    expect(getApiDefaultTimeoutMs('/api/vault/graph')).toBe(15000);
+    expect(getApiDefaultTimeoutMs('/api/vault/sync-manifest')).toBe(15000);
+    expect(getApiDefaultTimeoutMs('/api/vault/notes-batch')).toBe(15000);
+    expect(getApiDefaultTimeoutMs('/api/vault/upload', true)).toBe(120000);
+    expect(getApiDefaultTimeoutMs('/api/auth/status')).toBe(6000);
+
+    let resolveFetch!: (res: any) => void;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        }) as any
+    );
+
+    const p1 = rawApi.getTree();
+    const p2 = rawApi.getTree();
+    const p3 = rawApi.getTree();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    resolveFetch({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: async () => ({ tree: [], files: [], vaultPath: '/tmp' }),
+    });
+
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(r1).toEqual(r2);
+    expect(r2).toEqual(r3);
+  });
+
+  it('pauses outbox mutation with status="conflict" on 409 so flushOutbox does not loop', async () => {
+    const outboxStore: OutboxMutation[] = [
+      {
+        id: 'mut-409-1',
+        type: 'save_note',
+        path: 'Testverzeichnis/Warte auf jemand.md',
+        body: 'Divergent local edit',
+        properties: [],
+        baseMtime: 0,
+        timestamp: 1700000001000,
+        status: 'pending',
+      },
+    ];
+
+    const localDb = syncEngine.getLocalDb();
+    vi.spyOn(localDb, 'getOutbox').mockImplementation(async () => outboxStore.map((m) => ({ ...m })));
+    vi.spyOn(localDb, 'getNote').mockResolvedValue(null);
+    vi.spyOn(localDb, 'putNote').mockResolvedValue(undefined);
+    vi.spyOn(localDb, 'removeOutboxMutation').mockImplementation(async (id: string) => {
+      const idx = outboxStore.findIndex((m) => m.id === id);
+      if (idx >= 0) outboxStore.splice(idx, 1);
+    });
+    vi.spyOn(localDb, 'removeOutboxMutationsForPath').mockImplementation(async (p: string) => {
+      for (let i = outboxStore.length - 1; i >= 0; i--) {
+        if (outboxStore[i].path === p) outboxStore.splice(i, 1);
+      }
+    });
+    vi.spyOn(localDb, 'markOutboxMutationStatus').mockImplementation(async (id, status) => {
+      const target = outboxStore.find((m) => m.id === id);
+      if (target) target.status = status;
+    });
+
+    const serverNote = makeServerNote({ body: 'Completely different server text' });
+    const saveSpy = vi.spyOn(rawApi, 'saveNote').mockRejectedValue(
+      new ApiConflictError('Conflict', serverNote)
+    );
+
+    // First flush triggers 409 -> marks mutation as 'conflict' and queues once
+    await syncEngine.flushOutbox();
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(outboxStore[0].status).toBe('conflict');
+    expect(syncEngine.getActiveConflicts().filter((c) => c.path === serverNote.path)).toHaveLength(1);
+
+    // Subsequent flushes must NOT replay the conflicted mutation
+    await syncEngine.flushOutbox();
+    await syncEngine.flushOutbox();
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(syncEngine.getActiveConflicts().filter((c) => c.path === serverNote.path)).toHaveLength(1);
+
+    // Clean up active conflict
+    await syncEngine.resolveConflict('mut-409-1', 'keep_server');
+    expect(syncEngine.getActiveConflicts()).toHaveLength(0);
+    expect(outboxStore).toHaveLength(0);
+  });
+
+  it('serializes and coalesces rapid saveNote calls using serverMtime from previous response', async () => {
+    const localDb = syncEngine.getLocalDb();
+    vi.spyOn(localDb, 'putNote').mockResolvedValue(undefined);
+    vi.spyOn(localDb, 'addEntryToTree').mockResolvedValue(undefined);
+    vi.spyOn(localDb, 'addOutboxMutation').mockResolvedValue(undefined);
+
+    // Ensure syncEngine considers itself online
+    (syncEngine as any).syncState = 'synced';
+    Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+
+    const seenPayloads: Array<{ body?: string; baseMtime?: number }> = [];
+    let releaseFirst!: () => void;
+    let callCount = 0;
+
+    vi.spyOn(rawApi, 'saveNote').mockImplementation(async (req) => {
+      callCount += 1;
+      seenPayloads.push({ body: req.body, baseMtime: req.baseMtime });
+      if (callCount === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+        return makeServerNote({ path: req.path, body: req.body || '', updatedAt: 1700000100000 });
+      }
+      return makeServerNote({ path: req.path, body: req.body || '', updatedAt: 1700000200000 });
+    });
+
+    const notePath = 'Serialization/TestNote.md';
+    const p1 = syncEngine.saveNote({ path: notePath, body: 'v1', baseMtime: 1700000000000 });
+    const p2 = syncEngine.saveNote({ path: notePath, body: 'v2', baseMtime: 1700000000000 });
+    const p3 = syncEngine.saveNote({ path: notePath, body: 'v3', baseMtime: 1700000000000 });
+    const p4 = syncEngine.saveNote({ path: notePath, body: 'v4', baseMtime: 1700000000000 });
+    const p5 = syncEngine.saveNote({ path: notePath, body: 'v5', baseMtime: 1700000000000 });
+    const p6 = syncEngine.saveNote({ path: notePath, body: 'v6', baseMtime: 1700000000000 });
+
+    // Wait a tick for p1 to enter rawApi.saveNote
+    await new Promise((r) => setTimeout(r, 10));
+    expect(seenPayloads).toHaveLength(1);
+    expect(seenPayloads[0]).toEqual({ body: 'v1', baseMtime: 1700000000000 });
+
+    // Release first save -> only ONE coalesced follow-up with v6 and exact serverMtime from v1
+    releaseFirst();
+    const results = await Promise.all([p1, p2, p3, p4, p5, p6]);
+
+    expect(seenPayloads).toHaveLength(2);
+    expect(seenPayloads[1]).toEqual({ body: 'v6', baseMtime: 1700000100000 });
+    expect(results[0].updatedAt).toBe(1700000100000);
+    expect(results[5].updatedAt).toBe(1700000200000);
+    expect(syncEngine.getLastServerMtime(notePath)).toBe(1700000200000);
+  });
+});

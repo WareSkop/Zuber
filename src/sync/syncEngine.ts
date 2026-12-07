@@ -53,6 +53,16 @@ export interface ConflictItem {
 
 export type ConflictResolution = 'keep_local' | 'keep_server' | 'keep_both';
 
+export interface SaveNotePayload {
+  path: string;
+  rawContent?: string;
+  body?: string;
+  properties?: FrontmatterProperty[];
+  baseMtime?: number;
+  forceOverwrite?: boolean;
+  explicitClear?: boolean;
+}
+
 export function isFastForwardCompatible(
   localBody: string,
   serverBody: string
@@ -88,7 +98,19 @@ class SyncEngine {
   private syncedAttachmentFolders: string[] = ['attachments'];
   private blobUrls = new Map<string, string>();
   private reconnectTimer: ReturnType<typeof setInterval> | null = null;
-  private activeSaveLocks = new Map<string, Promise<NoteData>>();
+  private inFlightSaveByPath = new Map<string, Promise<NoteData>>();
+  private pendingSaveByPath = new Map<
+    string,
+    {
+      payload: SaveNotePayload;
+      resolvers: Array<{ resolve: (note: NoteData) => void; reject: (err: unknown) => void }>;
+    }
+  >();
+  private lastServerMtimeByPath = new Map<string, number>();
+
+  public getLastServerMtime(path: string): number | undefined {
+    return this.lastServerMtimeByPath.get(path);
+  }
 
   constructor() {
     this.currentProfile = getActiveProfile();
@@ -241,6 +263,18 @@ class SyncEngine {
   }
 
   private addOrUpdateConflict(item: ConflictItem): void {
+    const normLocal = (item.localBody || '').replace(/\r\n/g, '\n').trim();
+    const normServer = (item.serverNote.body || '').replace(/\r\n/g, '\n').trim();
+    if (normLocal === normServer) {
+      clientLogger.info('sync', `[addOrUpdateConflict] Identical body on "${item.path}", silently adopting server mtime.`);
+      if (typeof item.serverNote.updatedAt === 'number') {
+        this.lastServerMtimeByPath.set(item.path, item.serverNote.updatedAt);
+      }
+      this.localDb.putNote(item.serverNote).catch(() => {});
+      this.localDb.removeOutboxMutation(item.id).catch(() => {});
+      return;
+    }
+
     const ff = isFastForwardCompatible(item.localBody, item.serverNote.body);
     if (ff.compatible) {
       clientLogger.info('sync', `[addOrUpdateConflict] Fast-forward compatible on "${item.path}", auto-resolving (${ff.winner}).`);
@@ -250,18 +284,28 @@ class SyncEngine {
             path: item.path,
             body: item.localBody,
             properties: item.localProperties,
+            baseMtime: item.serverNote.updatedAt,
             forceOverwrite: true,
           })
-          .then((saved) => this.localDb.putNote(saved))
+          .then((saved) => {
+            if (typeof saved.updatedAt === 'number') {
+              this.lastServerMtimeByPath.set(saved.path, saved.updatedAt);
+            }
+            return this.localDb.putNote(saved);
+          })
           .catch(() => {});
         this.localDb.removeOutboxMutation(item.id).catch(() => {});
       } else {
+        if (typeof item.serverNote.updatedAt === 'number') {
+          this.lastServerMtimeByPath.set(item.path, item.serverNote.updatedAt);
+        }
         this.localDb.putNote(item.serverNote).catch(() => {});
         this.localDb.removeOutboxMutation(item.id).catch(() => {});
       }
       return;
     }
 
+    // Strictly deduplicate conflicts by path so a file never stacks multiple entries
     const existingIndex = this.activeConflicts.findIndex((c) => c.path === item.path);
     if (existingIndex >= 0) {
       this.activeConflicts[existingIndex] = item;
@@ -329,6 +373,11 @@ class SyncEngine {
     if (mutations.length === 0) return;
 
     for (const m of mutations) {
+      // Never replay mutations that are already paused in conflict state awaiting user resolution
+      if (m.status === 'conflict' || this.activeConflicts.some((c) => c.path === m.path)) {
+        continue;
+      }
+
       try {
         if (m.type === 'save_note') {
           // Always read the latest note data from local IndexedDB so all edits made offline
@@ -346,6 +395,9 @@ class SyncEngine {
             baseMtime: m.baseMtime ?? 0,
             forceOverwrite: false,
           });
+          if (typeof saved.updatedAt === 'number') {
+            this.lastServerMtimeByPath.set(saved.path, saved.updatedAt);
+          }
           await this.localDb.putNote(saved);
         } else if (m.type === 'create_folder') {
           await rawApi.createFolder(m.path);
@@ -363,19 +415,25 @@ class SyncEngine {
           const localBody = latestLocalNote?.body ?? m.body ?? '';
           const localProps = latestLocalNote?.properties ?? m.properties ?? [];
 
-          // 1. Content equality check
-          if (this.isContentIdentical(localBody, localProps, err.serverNote)) {
+          // 1. Content equality check (including trimmed body equality)
+          const trimmedLocal = localBody.replace(/\r\n/g, '\n').trim();
+          const trimmedServer = (err.serverNote.body || '').replace(/\r\n/g, '\n').trim();
+          if (trimmedLocal === trimmedServer || this.isContentIdentical(localBody, localProps, err.serverNote)) {
             clientLogger.info('sync', `[Outbox Replay] Content of "${m.path}" is identical to server version. Silently updating local cache and dropping mutation.`);
+            if (typeof err.serverNote.updatedAt === 'number') {
+              this.lastServerMtimeByPath.set(m.path, err.serverNote.updatedAt);
+            }
             await this.localDb.putNote(err.serverNote);
             await this.localDb.removeOutboxMutation(m.id);
             continue;
           }
 
           // 2. Empty local version protection (avoid wiping server note)
-          const trimmedLocal = localBody.trim();
-          const trimmedServer = (err.serverNote.body || '').trim();
           if (trimmedLocal === '' && trimmedServer.length > 0 && !m.explicitClear) {
             clientLogger.warn('sync', `[Outbox Replay] Empty local version detected for "${m.path}" while server has content. Suppressing conflict and adopting server version.`);
+            if (typeof err.serverNote.updatedAt === 'number') {
+              this.lastServerMtimeByPath.set(m.path, err.serverNote.updatedAt);
+            }
             await this.localDb.putNote(err.serverNote);
             await this.localDb.removeOutboxMutation(m.id);
             continue;
@@ -394,19 +452,26 @@ class SyncEngine {
                 baseMtime: err.serverNote.updatedAt,
                 forceOverwrite: true,
               });
+              if (typeof saved.updatedAt === 'number') {
+                this.lastServerMtimeByPath.set(saved.path, saved.updatedAt);
+              }
               await this.localDb.putNote(saved);
               await this.localDb.removeOutboxMutation(m.id);
               continue;
             } else {
               clientLogger.info('sync', `[Outbox Replay] Fast-forward compatible on "${m.path}" (server is ahead). Adopting server version.`);
+              if (typeof err.serverNote.updatedAt === 'number') {
+                this.lastServerMtimeByPath.set(m.path, err.serverNote.updatedAt);
+              }
               await this.localDb.putNote(err.serverNote);
               await this.localDb.removeOutboxMutation(m.id);
               continue;
             }
           }
 
-          // 4. Genuine conflict: deduplicated add/update
-          clientLogger.warn('sync', `[Outbox Replay] Conflict on "${m.path}": queuing in ConflictModal.`);
+          // 4. Genuine conflict: pause outbox entry immediately so it never replays in a loop
+          await this.localDb.markOutboxMutationStatus(m.id, 'conflict');
+          clientLogger.warn('sync', `[Outbox Replay] Conflict on "${m.path}": paused outbox mutation and queuing in ConflictModal.`);
           this.addOrUpdateConflict({
             id: m.id,
             path: m.path,
@@ -558,7 +623,7 @@ class SyncEngine {
   // --- Offline-First Data Access Methods ---
   public async getTree(): Promise<FileTreeNode[]> {
     const outbox = await this.localDb.getOutbox();
-    const hasOutbox = outbox.length > 0;
+    const hasOutbox = outbox.some((m) => m.status !== 'conflict');
 
     if (!hasOutbox && navigator.onLine && this.syncState !== 'offline') {
       try {
@@ -580,7 +645,7 @@ class SyncEngine {
     vaultPath: string;
   }> {
     const outbox = await this.localDb.getOutbox();
-    const hasOutbox = outbox.length > 0;
+    const hasOutbox = outbox.some((m) => m.status !== 'conflict');
 
     if (!hasOutbox && navigator.onLine && this.syncState !== 'offline') {
       try {
@@ -652,6 +717,9 @@ class SyncEngine {
     if (navigator.onLine && this.syncState !== 'offline') {
       try {
         const serverNote = await rawApi.getNote(path);
+        if (typeof serverNote.updatedAt === 'number') {
+          this.lastServerMtimeByPath.set(serverNote.path, serverNote.updatedAt);
+        }
         if (!hasOutbox) {
           await this.localDb.putNote(serverNote);
           return serverNote;
@@ -665,47 +733,72 @@ class SyncEngine {
     throw new Error(`Notiz nicht gefunden: ${path}`);
   }
 
-  public async saveNote(payload: {
-    path: string;
-    rawContent?: string;
-    body?: string;
-    properties?: FrontmatterProperty[];
-    baseMtime?: number;
-    forceOverwrite?: boolean;
-    explicitClear?: boolean;
-  }): Promise<NoteData> {
+  public async saveNote(payload: SaveNotePayload): Promise<NoteData> {
     if (isZencPath(payload.path) || unlockedFoldersStore.findUnlockedFolderForPath(payload.path)) {
       return rawApi.saveNote(payload);
     }
 
-    const prevLock = this.activeSaveLocks.get(payload.path) || Promise.resolve(null as any);
-    const execute = async (): Promise<NoteData> => {
+    const targetPath = payload.path;
+
+    // Single-flight queue: if a save is already in flight for this path, coalesce into
+    // pendingSaveByPath so we only ever send the latest state after the current save finishes.
+    if (this.inFlightSaveByPath.has(targetPath)) {
+      return new Promise<NoteData>((resolve, reject) => {
+        const existing = this.pendingSaveByPath.get(targetPath);
+        if (existing) {
+          existing.payload = {
+            ...existing.payload,
+            ...payload,
+            explicitClear: existing.payload.explicitClear || payload.explicitClear,
+            forceOverwrite: existing.payload.forceOverwrite || payload.forceOverwrite,
+          };
+          existing.resolvers.push({ resolve, reject });
+        } else {
+          this.pendingSaveByPath.set(targetPath, {
+            payload,
+            resolvers: [{ resolve, reject }],
+          });
+        }
+      });
+    }
+
+    const runSave = async (initialPayload: SaveNotePayload): Promise<NoteData> => {
+      let latestResult: NoteData;
       try {
-        await prevLock;
-      } catch {}
-      return this.executeSaveNote(payload);
+        latestResult = await this.executeSaveNote(initialPayload);
+      } finally {
+        // Check if newer edits arrived while this save was in flight
+        const nextPending = this.pendingSaveByPath.get(targetPath);
+        if (nextPending) {
+          this.pendingSaveByPath.delete(targetPath);
+          const serverMtime = this.lastServerMtimeByPath.get(targetPath);
+          const nextPayload: SaveNotePayload = {
+            ...nextPending.payload,
+            baseMtime: serverMtime ?? nextPending.payload.baseMtime,
+          };
+          const followUp = runSave(nextPayload);
+          this.inFlightSaveByPath.set(targetPath, followUp);
+          followUp.then(
+            (res) => {
+              for (const r of nextPending.resolvers) r.resolve(res);
+            },
+            (err) => {
+              for (const r of nextPending.resolvers) r.reject(err);
+            }
+          );
+        } else {
+          this.inFlightSaveByPath.delete(targetPath);
+        }
+      }
+      return latestResult;
     };
 
-    const currentLock = execute();
-    this.activeSaveLocks.set(payload.path, currentLock);
-    try {
-      return await currentLock;
-    } finally {
-      if (this.activeSaveLocks.get(payload.path) === currentLock) {
-        this.activeSaveLocks.delete(payload.path);
-      }
-    }
+    const currentPromise = runSave(payload);
+    this.inFlightSaveByPath.set(targetPath, currentPromise);
+    return currentPromise;
   }
 
-  private async executeSaveNote(payload: {
-    path: string;
-    rawContent?: string;
-    body?: string;
-    properties?: FrontmatterProperty[];
-    baseMtime?: number;
-    forceOverwrite?: boolean;
-    explicitClear?: boolean;
-  }): Promise<NoteData> {
+  private async executeSaveNote(payload: SaveNotePayload): Promise<NoteData> {
     const isCanvas = payload.path.endsWith('.canvas');
     const isBase = payload.path.endsWith('.base');
     const raw =
@@ -779,8 +872,17 @@ class SyncEngine {
 
     // If online, try to persist to server directly
     if (navigator.onLine && this.syncState !== 'offline') {
+      const knownServerMtime = this.lastServerMtimeByPath.get(payload.path);
+      const effectiveBaseMtime =
+        knownServerMtime !== undefined ? knownServerMtime : payload.baseMtime;
       try {
-        const saved = await rawApi.saveNote(payload);
+        const saved = await rawApi.saveNote({
+          ...payload,
+          baseMtime: effectiveBaseMtime,
+        });
+        if (typeof saved.updatedAt === 'number') {
+          this.lastServerMtimeByPath.set(saved.path, saved.updatedAt);
+        }
         await this.localDb.putNote(saved);
         return saved;
       } catch (err: any) {
@@ -788,18 +890,24 @@ class SyncEngine {
           const localBody = payload.body || '';
           const localProps = payload.properties || [];
 
-          // 1. Content equality check
-          if (this.isContentIdentical(localBody, localProps, err.serverNote)) {
+          // 1. Content equality check (including trimmed body equality)
+          const trimmedLocal = localBody.replace(/\r\n/g, '\n').trim();
+          const trimmedServer = (err.serverNote.body || '').replace(/\r\n/g, '\n').trim();
+          if (trimmedLocal === trimmedServer || this.isContentIdentical(localBody, localProps, err.serverNote)) {
             clientLogger.info('sync', `[Direct Save] Content of "${payload.path}" is identical to server version. Silently updating local cache.`);
+            if (typeof err.serverNote.updatedAt === 'number') {
+              this.lastServerMtimeByPath.set(payload.path, err.serverNote.updatedAt);
+            }
             await this.localDb.putNote(err.serverNote);
             return err.serverNote;
           }
 
           // 2. Empty local version protection (avoid wiping server note)
-          const trimmedLocal = localBody.trim();
-          const trimmedServer = (err.serverNote.body || '').trim();
           if (trimmedLocal === '' && trimmedServer.length > 0 && !payload.explicitClear) {
             clientLogger.warn('sync', `[Direct Save] Empty local version detected for "${payload.path}" while server has content. Suppressing conflict and adopting server version.`);
+            if (typeof err.serverNote.updatedAt === 'number') {
+              this.lastServerMtimeByPath.set(payload.path, err.serverNote.updatedAt);
+            }
             await this.localDb.putNote(err.serverNote);
             return err.serverNote;
           }
@@ -814,10 +922,16 @@ class SyncEngine {
                 baseMtime: err.serverNote.updatedAt,
                 forceOverwrite: true,
               });
+              if (typeof retried.updatedAt === 'number') {
+                this.lastServerMtimeByPath.set(retried.path, retried.updatedAt);
+              }
               await this.localDb.putNote(retried);
               return retried;
             } else {
               clientLogger.info('sync', `[Direct Save] Fast-forward compatible on "${payload.path}" (server is ahead). Adopting server version.`);
+              if (typeof err.serverNote.updatedAt === 'number') {
+                this.lastServerMtimeByPath.set(payload.path, err.serverNote.updatedAt);
+              }
               await this.localDb.putNote(err.serverNote);
               return err.serverNote;
             }
@@ -848,9 +962,10 @@ class SyncEngine {
       path: payload.path,
       body: updatedNote.body,
       properties: updatedNote.properties,
-      baseMtime: payload.baseMtime ?? 0,
+      baseMtime: this.lastServerMtimeByPath.get(payload.path) ?? payload.baseMtime ?? 0,
       timestamp: Date.now(),
       explicitClear: payload.explicitClear,
+      status: 'pending',
     };
     await this.localDb.addOutboxMutation(mutation);
     return updatedNote;
@@ -1041,21 +1156,32 @@ class SyncEngine {
 
     if (resolution === 'keep_local') {
       // Overwrite server with local version
-      await api.saveNote({
+      const saved = await rawApi.saveNote({
         path: conflict.path,
         body: conflict.localBody,
         properties: conflict.localProperties,
+        baseMtime: conflict.serverNote.updatedAt,
         forceOverwrite: true,
       });
-      await this.localDb.removeOutboxMutation(conflict.id);
+      if (typeof saved.updatedAt === 'number') {
+        this.lastServerMtimeByPath.set(saved.path, saved.updatedAt);
+      }
+      await this.localDb.putNote(saved);
+      await this.localDb.removeOutboxMutationsForPath(conflict.path);
     } else if (resolution === 'keep_server') {
       // Overwrite local DB with server version and drop mutation
+      if (typeof conflict.serverNote.updatedAt === 'number') {
+        this.lastServerMtimeByPath.set(conflict.path, conflict.serverNote.updatedAt);
+      }
       await this.localDb.putNote(conflict.serverNote);
-      await this.localDb.removeOutboxMutation(conflict.id);
+      await this.localDb.removeOutboxMutationsForPath(conflict.path);
     } else if (resolution === 'keep_both') {
       // 1. Accept server note for original path
+      if (typeof conflict.serverNote.updatedAt === 'number') {
+        this.lastServerMtimeByPath.set(conflict.path, conflict.serverNote.updatedAt);
+      }
       await this.localDb.putNote(conflict.serverNote);
-      await this.localDb.removeOutboxMutation(conflict.id);
+      await this.localDb.removeOutboxMutationsForPath(conflict.path);
 
       // 2. Create conflict copy for local version
       const now = new Date();

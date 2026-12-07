@@ -2362,12 +2362,13 @@ export const App: React.FC = () => {
             const finishTime = Date.now();
             lastLocalSaveTimeRef.current = finishTime;
             recentSelfWritesRef.current.set(saved.path, finishTime);
-            if (typeof saved.updatedAt === 'number') {
-              const prevKnown = lastKnownServerMtimeRef.current.get(saved.path) ?? 0;
-              lastKnownServerMtimeRef.current.set(saved.path, Math.max(prevKnown, saved.updatedAt));
+            const serverMtime = syncEngine.getLastServerMtime(saved.path);
+            if (typeof serverMtime === 'number') {
+              lastKnownServerMtimeRef.current.set(saved.path, serverMtime);
             }
+            const effectiveUpdatedAt = typeof serverMtime === 'number' ? serverMtime : saved.updatedAt;
             clientLogger.debug('sync', `Saved "${saved.path}" in ${finishTime - now}ms`, {
-              updatedAt: saved.updatedAt,
+              updatedAt: effectiveUpdatedAt,
             });
 
             // Update activeNoteRef immediately if note path still matches
@@ -2378,7 +2379,7 @@ export const App: React.FC = () => {
                 embeds: saved.embeds,
                 tags: saved.tags,
                 headings: saved.headings,
-                updatedAt: saved.updatedAt,
+                updatedAt: effectiveUpdatedAt,
               };
             }
 
@@ -2391,7 +2392,7 @@ export const App: React.FC = () => {
                     embeds: saved.embeds,
                     tags: saved.tags,
                     headings: saved.headings,
-                    updatedAt: saved.updatedAt,
+                    updatedAt: effectiveUpdatedAt,
                   }
                 : prev
             );
@@ -3262,63 +3263,19 @@ export const App: React.FC = () => {
   };
 
   const handleManualSave = useCallback(async () => {
-    if (!activeNote) return;
+    const current = activeNoteRef.current || activeNote;
+    if (!current) return;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    setSaveState('saving');
-    const now = Date.now();
-    lastLocalSaveTimeRef.current = now;
-    recentSelfWritesRef.current.set(activeNote.path, now);
-    try {
-      const saved = await syncEngine.saveNote({
-        path: activeNote.path,
-        body: activeNote.body,
-        properties: activeNote.properties,
-        rawContent: activeNote.rawContent,
-        baseMtime: activeNote.updatedAt,
-        explicitClear: explicitUserClearRef.current,
-      });
-      const finishTime = Date.now();
-      lastLocalSaveTimeRef.current = finishTime;
-      recentSelfWritesRef.current.set(saved.path, finishTime);
-      if (typeof saved.updatedAt === 'number') {
-        lastKnownServerMtimeRef.current.set(saved.path, saved.updatedAt);
-      }
-
-      if (activeNoteRef.current && activeNoteRef.current.path === saved.path) {
-        activeNoteRef.current = {
-          ...activeNoteRef.current,
-          properties: saved.properties,
-          frontmatter: saved.frontmatter,
-          links: saved.links,
-          embeds: saved.embeds,
-          tags: saved.tags,
-          headings: saved.headings,
-          updatedAt: saved.updatedAt,
-        };
-      }
-
-      setActiveNote((prev) =>
-        prev && prev.path === saved.path
-          ? {
-              ...prev,
-              properties: saved.properties,
-              frontmatter: saved.frontmatter,
-              links: saved.links,
-              embeds: saved.embeds,
-              tags: saved.tags,
-              headings: saved.headings,
-              updatedAt: saved.updatedAt,
-            }
-          : prev
-      );
-      setSaveState('saved');
-    } catch (err) {
-      console.error('Speicherfehler:', err);
-    }
-  }, [activeNote]);
+    pendingSavePayloadRef.current.set(current.path, {
+      body: current.body,
+      properties: current.properties,
+      rawContent: current.rawContent,
+    });
+    await performSaveForPath(current.path);
+  }, [activeNote, performSaveForPath]);
   manualSaveRef.current = handleManualSave;
 
   const handleDownloadNote = useCallback(() => {
@@ -4384,30 +4341,30 @@ export const App: React.FC = () => {
           <div className="topbar-breadcrumbs">
             {workspaceView === 'graph' ? (
               <span className="breadcrumb-active">
-                <GitFork size={15} /> {t('graph.title')}
+                <GitFork size={15} /> <span>{t('graph.title')}</span>
               </span>
             ) : activeNote ? (
               <>
                 <span className="breadcrumb-path">
-                  {stripZencExt(activeNote.path)}
+                  <span>{stripZencExt(activeNote.path)}</span>
                   {isZencPath(activeNote.path) && (
                     <Lock size={12} style={{ marginLeft: 6, verticalAlign: '-1px', opacity: 0.7 }} />
                   )}
                 </span>
                 <span className={`save-indicator ${saveState}`}>
                   {saveState === 'saved' && (
-                    <>
-                      <Check size={12} /> {t('editor.saved')}
-                    </>
+                    <span>
+                      <Check size={12} /> <span>{t('editor.saved')}</span>
+                    </span>
                   )}
-                  {saveState === 'saving' && t('editor.saving')}
-                  {saveState === 'dirty' && t('editor.unsaved')}
+                  {saveState === 'saving' && <span>{t('editor.saving')}</span>}
+                  {saveState === 'dirty' && <span>{t('editor.unsaved')}</span>}
                 </span>
               </>
             ) : (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                 <img src="/knowmesh_icon.png" alt="Zuber" style={{ width: 15, height: 15, borderRadius: 3, verticalAlign: 'middle' }} />
-                {t('header.noNoteSelected')}
+                <span>{t('header.noNoteSelected')}</span>
               </span>
             )}
           </div>
@@ -4522,11 +4479,11 @@ export const App: React.FC = () => {
                   {syncState === 'synced' ? '✓' : syncState === 'syncing' ? '⟳' : syncState === 'offline' ? '⚡' : '!'}
                 </span>
                 <span className="sync-status-text">
-                  {syncState === 'synced' && t('statusbar.synced')}
-                  {syncState === 'syncing' && t('common.syncing')}
-                  {syncState === 'offline' && t('common.offline')}
-                  {syncState === 'conflict' && t('statusbar.conflict')}
-                  {syncState === 'online' && t('common.online')}
+                  {syncState === 'synced' && <span>{t('statusbar.synced')}</span>}
+                  {syncState === 'syncing' && <span>{t('common.syncing')}</span>}
+                  {syncState === 'offline' && <span>{t('common.offline')}</span>}
+                  {syncState === 'conflict' && <span>{t('statusbar.conflict')}</span>}
+                  {syncState === 'online' && <span>{t('common.online')}</span>}
                 </span>
               </button>
 

@@ -42,10 +42,16 @@ export const ConflictModal: React.FC<ConflictModalProps> = ({ conflicts, onClose
     }
   }, [applyToAll, currentConflict]);
 
-  // Auto-resolve any fast-forward compatible conflicts seamlessly without interrupting the user
+  // Auto-resolve identical or fast-forward compatible conflicts seamlessly without interrupting the user
   useEffect(() => {
     if (conflicts.length > 0) {
       const current = conflicts[0];
+      const normLocal = (current.localBody || '').replace(/\r\n/g, '\n').trim();
+      const normServer = (current.serverNote.body || '').replace(/\r\n/g, '\n').trim();
+      if (normLocal === normServer) {
+        handleResolve('keep_server');
+        return;
+      }
       const ff = isFastForwardCompatible(current.localBody, current.serverNote.body);
       if (ff.compatible) {
         handleResolve(ff.winner === 'local' ? 'keep_local' : 'keep_server');

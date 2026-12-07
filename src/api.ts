@@ -285,112 +285,156 @@ export function toNormalizedServerTime(clientTimestamp: number): number {
   return clientTimestamp + serverClockOffset;
 }
 
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+
+export function getApiDefaultTimeoutMs(path: string, isFormData = false): number {
+  const isLongRunning =
+    isFormData ||
+    path.includes('/api/vault/upload') ||
+    path.includes('/api/vault/import') ||
+    path.includes('/api/vault/git/');
+  if (isLongRunning) return 120000;
+
+  const isVaultSyncEndpoint =
+    path.includes('/api/vault/tree') ||
+    path.includes('/api/vault/graph') ||
+    path.includes('/api/vault/sync-manifest') ||
+    path.includes('/api/vault/notes-batch');
+  if (isVaultSyncEndpoint) return 15000;
+
+  return 6000;
+}
+
+function isDeduplicatableGetPath(path: string): boolean {
+  return (
+    path === '/api/vault/tree' ||
+    path === '/api/vault/graph' ||
+    path === '/api/vault/sync-manifest'
+  );
+}
+
 async function apiFetch<T>(
   path: string,
   options: RequestInit & { timeoutMs?: number } = {}
 ): Promise<T> {
   const { timeoutMs: customTimeoutMs, ...fetchOptions } = options;
-  const token = getStoredToken();
-  const headers = new Headers(fetchOptions.headers || {});
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-  if (!(fetchOptions.body instanceof FormData) && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
-  }
-
+  const method = (fetchOptions.method || 'GET').toUpperCase();
   const baseUrl = getBaseUrl();
   const fullUrl = path.startsWith('http://') || path.startsWith('https://')
     ? path
     : `${baseUrl}${path.startsWith('/') ? '' : '/'}${path}`;
 
-  // Default timeout of 6s for normal requests; 120s for file uploads, archive imports, and remote Git sync
-  const isLongRunning =
-    fetchOptions.body instanceof FormData ||
-    path.includes('/api/vault/upload') ||
-    path.includes('/api/vault/import') ||
-    path.includes('/api/vault/git/');
-  const defaultTimeoutMs = customTimeoutMs ?? (isLongRunning ? 120000 : 6000);
-
-  let timeoutId: any;
-  let signal = fetchOptions.signal;
-  if (!signal) {
-    const controller = new AbortController();
-    timeoutId = setTimeout(() => controller.abort(), defaultTimeoutMs);
-    signal = controller.signal;
+  // Deduplicate concurrent GET requests for tree, graph, and sync-manifest
+  const shouldDedupe = method === 'GET' && !fetchOptions.signal && isDeduplicatableGetPath(path);
+  if (shouldDedupe && inFlightGetRequests.has(fullUrl)) {
+    return inFlightGetRequests.get(fullUrl) as Promise<T>;
   }
 
-  const method = (fetchOptions.method || 'GET').toUpperCase();
-  const shouldDebugLog = !path.startsWith('/api/logs');
-  const startedAt = Date.now();
+  const executeFetch = async (): Promise<T> => {
+    const token = getStoredToken();
+    const headers = new Headers(fetchOptions.headers || {});
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    if (!(fetchOptions.body instanceof FormData) && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
 
-  try {
-    const res = await fetch(fullUrl, {
-      ...fetchOptions,
-      headers,
-      credentials: 'include',
-      signal,
-    });
+    // Default timeouts: 120s for uploads/imports/git, 15s for mobile vault sync endpoints, 6s otherwise
+    const defaultTimeoutMs =
+      customTimeoutMs ?? getApiDefaultTimeoutMs(path, fetchOptions.body instanceof FormData);
 
-    if (!res.ok) {
-      let errMsg = `HTTP ${res.status}`;
-      let serverNote: NoteData | undefined;
-      try {
-        const data = await res.json();
-        if (data.error) errMsg = data.error;
-        if (data.serverNote) serverNote = data.serverNote;
-      } catch {}
+    let timeoutId: any;
+    let signal = fetchOptions.signal;
+    if (!signal) {
+      const controller = new AbortController();
+      timeoutId = setTimeout(() => controller.abort(), defaultTimeoutMs);
+      signal = controller.signal;
+    }
 
-      const elapsedMs = Date.now() - startedAt;
-      if (res.status === 409 && serverNote) {
-        if (shouldDebugLog) {
-          clientLogger.warn('api', `${method} ${path} -> 409 Conflict (${elapsedMs}ms)`, {
-            serverUpdatedAt: serverNote.updatedAt,
-          });
+    const shouldDebugLog = !path.startsWith('/api/logs');
+    const startedAt = Date.now();
+
+    try {
+      const res = await fetch(fullUrl, {
+        ...fetchOptions,
+        headers,
+        credentials: 'include',
+        signal,
+      });
+
+      if (!res.ok) {
+        let errMsg = `HTTP ${res.status}`;
+        let serverNote: NoteData | undefined;
+        try {
+          const data = await res.json();
+          if (data.error) errMsg = data.error;
+          if (data.serverNote) serverNote = data.serverNote;
+        } catch {}
+
+        const elapsedMs = Date.now() - startedAt;
+        if (res.status === 409 && serverNote) {
+          if (shouldDebugLog) {
+            clientLogger.warn('api', `${method} ${path} -> 409 Conflict (${elapsedMs}ms)`, {
+              serverUpdatedAt: serverNote.updatedAt,
+            });
+          }
+          throw new ApiConflictError(errMsg || 'Konflikt beim Speichern', serverNote);
         }
-        throw new ApiConflictError(errMsg || 'Konflikt beim Speichern', serverNote);
+        if (shouldDebugLog) {
+          clientLogger.debug('api', `${method} ${path} -> HTTP ${res.status} (${elapsedMs}ms)`, errMsg);
+        }
+        throw new ApiHttpError(errMsg, res.status);
       }
-      if (shouldDebugLog) {
-        clientLogger.debug('api', `${method} ${path} -> HTTP ${res.status} (${elapsedMs}ms)`, errMsg);
-      }
-      throw new ApiHttpError(errMsg, res.status);
-    }
 
-    const serverTimeHeader = res.headers.get('x-server-time');
-    if (serverTimeHeader) {
-      const st = Number(serverTimeHeader);
-      if (!isNaN(st) && st > 0) {
-        serverClockOffset = st - Date.now();
+      const serverTimeHeader = res.headers.get('x-server-time');
+      if (serverTimeHeader) {
+        const st = Number(serverTimeHeader);
+        if (!isNaN(st) && st > 0) {
+          serverClockOffset = st - Date.now();
+        }
       }
-    }
 
-    if (shouldDebugLog && clientLogger.isDebugEnabled()) {
-      clientLogger.debug('api', `${method} ${path} -> ${res.status} (${Date.now() - startedAt}ms)`);
-    }
-
-    return (await res.json()) as T;
-  } catch (err) {
-    const elapsedMs = Date.now() - startedAt;
-    if (
-      (err instanceof DOMException && err.name === 'AbortError') ||
-      (err instanceof Error && err.name === 'AbortError')
-    ) {
-      if (shouldDebugLog) {
-        clientLogger.warn('api', `${method} ${path} -> Timeout/Abort after ${elapsedMs}ms (limit=${defaultTimeoutMs}ms)`);
+      if (shouldDebugLog && clientLogger.isDebugEnabled()) {
+        clientLogger.debug('api', `${method} ${path} -> ${res.status} (${Date.now() - startedAt}ms)`);
       }
-      throw new Error(
-        path.includes('/api/email/')
-          ? 'Request timed out while waiting for mail server response.'
-          : 'Request timed out while waiting for server response.'
-      );
+
+      return (await res.json()) as T;
+    } catch (err) {
+      const elapsedMs = Date.now() - startedAt;
+      if (
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        if (shouldDebugLog) {
+          clientLogger.warn('api', `${method} ${path} -> Timeout/Abort after ${elapsedMs}ms (limit=${defaultTimeoutMs}ms)`);
+        }
+        throw new Error(
+          path.includes('/api/email/')
+            ? 'Request timed out while waiting for mail server response.'
+            : 'Request timed out while waiting for server response.'
+        );
+      }
+      if (shouldDebugLog && !(err instanceof ApiConflictError) && !(err instanceof ApiHttpError)) {
+        clientLogger.debug('api', `${method} ${path} -> Network/Fetch error (${elapsedMs}ms)`, err);
+      }
+      throw err;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
-    if (shouldDebugLog && !(err instanceof ApiConflictError) && !(err instanceof ApiHttpError)) {
-      clientLogger.debug('api', `${method} ${path} -> Network/Fetch error (${elapsedMs}ms)`, err);
-    }
-    throw err;
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
+  };
+
+  if (!shouldDedupe) {
+    return executeFetch();
   }
+
+  const inFlightPromise = executeFetch().finally(() => {
+    if (inFlightGetRequests.get(fullUrl) === inFlightPromise) {
+      inFlightGetRequests.delete(fullUrl);
+    }
+  });
+  inFlightGetRequests.set(fullUrl, inFlightPromise);
+  return inFlightPromise;
 }
 
 export interface OfflineSyncDelegate {

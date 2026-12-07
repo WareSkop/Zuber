@@ -26,6 +26,14 @@ export interface DiagnosticsContext {
   bufferedEntries: number;
 }
 
+export function isBenignResizeObserverError(message?: string | null): boolean {
+  if (!message) return false;
+  return (
+    message.includes('ResizeObserver loop completed with undelivered notifications') ||
+    message.includes('ResizeObserver loop limit exceeded')
+  );
+}
+
 export function redactSensitiveText(input: string): string {
   return input
     .replace(/(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi, '$1[REDACTED]')
@@ -93,13 +101,21 @@ export class ClientLogger {
     if (typeof window === 'undefined') return;
 
     window.addEventListener('error', (event) => {
-      this.error('window', event.message || 'Window error', event.error?.stack || `${event.filename}:${event.lineno}`);
+      const msg = event.message || '';
+      if (isBenignResizeObserverError(msg)) {
+        return;
+      }
+      this.error('window', msg || 'Window error', event.error?.stack || `${event.filename}:${event.lineno}`);
     });
 
     window.addEventListener('unhandledrejection', (event) => {
       const reason = event.reason;
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      if (isBenignResizeObserverError(msg)) {
+        return;
+      }
       const details = reason instanceof Error ? reason.stack : String(reason);
-      this.error('promise', `Unhandled Rejection: ${reason instanceof Error ? reason.message : String(reason)}`, details);
+      this.error('promise', `Unhandled Rejection: ${msg}`, details);
     });
   }
 

@@ -17,6 +17,7 @@ export interface OutboxMutation {
   baseMtime?: number; // Der mtime-Stand der Notiz vor der lokalen Bearbeitung
   timestamp: number;
   explicitClear?: boolean;
+  status?: 'pending' | 'conflict';
 }
 
 export interface CachedAttachment {
@@ -800,9 +801,29 @@ export class LocalDb {
       if (duplicate) {
         store.delete(duplicate.id);
       }
-      const req = store.put(mutation);
+      const req = store.put({ ...mutation, status: mutation.status ?? 'pending' });
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
+    });
+  }
+
+  public async markOutboxMutationStatus(id: string, status: 'pending' | 'conflict'): Promise<void> {
+    const db = await this.openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('outbox', 'readwrite');
+      const store = tx.objectStore('outbox');
+      const getReq = store.get(id);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as OutboxMutation | undefined;
+        if (!existing) {
+          resolve();
+          return;
+        }
+        const putReq = store.put({ ...existing, status });
+        putReq.onsuccess = () => resolve();
+        putReq.onerror = () => reject(putReq.error);
+      };
+      getReq.onerror = () => reject(getReq.error);
     });
   }
 
@@ -814,6 +835,22 @@ export class LocalDb {
       const req = store.delete(id);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
+    });
+  }
+
+  public async removeOutboxMutationsForPath(path: string): Promise<void> {
+    const existing = await this.getOutbox();
+    const matches = existing.filter((m) => m.path === path);
+    if (matches.length === 0) return;
+    const db = await this.openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('outbox', 'readwrite');
+      const store = tx.objectStore('outbox');
+      for (const m of matches) {
+        store.delete(m.id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
     });
   }
 
