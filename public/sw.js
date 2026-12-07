@@ -1,5 +1,5 @@
 // Knowmesh Service Worker - App Shell & Attachment Offline Support
-const CACHE_NAME = 'knowmesh-app-shell-v6';
+const CACHE_NAME = 'knowmesh-app-shell-v7';
 const ATTACHMENT_CACHE_NAME = 'knowmesh-attachments-v1';
 
 const APP_SHELL_ASSETS = [
@@ -211,12 +211,22 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Static assets (JS, CSS, SVGs, PNGs, fonts): Cache-first with network fallback & cache update
+  // Guard against caching HTML fallback responses for /assets/* JS/CSS chunks!
+  const isCacheableAssetResponse = (res) => {
+    if (!res || res.status !== 200) return false;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (url.pathname.startsWith('/assets/') && ct.includes('text/html')) {
+      return false;
+    }
+    return true;
+  };
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse) {
+      if (cachedResponse && isCacheableAssetResponse(cachedResponse)) {
         fetch(event.request)
           .then((networkResponse) => {
-            if (networkResponse && networkResponse.status === 200) {
+            if (isCacheableAssetResponse(networkResponse)) {
               caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
             }
           })
@@ -226,7 +236,7 @@ self.addEventListener('fetch', (event) => {
 
       return fetch(event.request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (isCacheableAssetResponse(networkResponse)) {
             const clone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }

@@ -250,4 +250,16 @@ describe('Mobile Stability & Sync Hardening', () => {
     syncEngine.resetRetryBackoff();
     expect(syncEngine.getRetryAttempt()).toBe(0);
   });
+
+  it('serializes non-Error object unhandled rejections instead of logging [object Object]', () => {
+    clientLogger.clear();
+    const rejectionEvent = new Event('unhandledrejection') as any;
+    rejectionEvent.reason = { code: 'CHUNK_ERR', detail: 'stale module' };
+    window.dispatchEvent(rejectionEvent);
+
+    const promiseErrors = clientLogger.getEntries().filter((e) => e.category === 'promise');
+    expect(promiseErrors).toHaveLength(1);
+    expect(promiseErrors[0].message).toContain('CHUNK_ERR');
+    expect(promiseErrors[0].message).not.toContain('[object Object]');
+  });
 });

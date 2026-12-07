@@ -105,16 +105,46 @@ import { NewBaseModal } from './components/NewBaseModal';
 import { extractVaultFolders, stringifyBaseYaml } from './base/baseConfig';
 import { ResearchPane, type ResearchTarget, type ResearchContentType, detectFileType } from './components/ResearchPane';
 
-const CanvasEditor = React.lazy(() =>
+const CHUNK_RELOAD_GUARD_KEY = 'zuber_chunk_reload_ts';
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+): React.LazyExoticComponent<T> {
+  return React.lazy(async () => {
+    try {
+      return await importer();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isChunkLoadError =
+        msg.includes('Failed to fetch dynamically imported module') ||
+        msg.includes('Importing a module script failed') ||
+        msg.includes('error loading dynamically imported module') ||
+        msg.includes('Loading chunk');
+      if (isChunkLoadError && typeof window !== 'undefined' && navigator.onLine) {
+        try {
+          const lastReload = Number(sessionStorage.getItem(CHUNK_RELOAD_GUARD_KEY) || '0');
+          if (Date.now() - lastReload > 15000) {
+            sessionStorage.setItem(CHUNK_RELOAD_GUARD_KEY, String(Date.now()));
+            window.location.reload();
+            return new Promise<{ default: T }>(() => {});
+          }
+        } catch {}
+      }
+      throw err;
+    }
+  });
+}
+
+const CanvasEditor = lazyWithRetry(() =>
   import('./components/canvas/CanvasEditor').then((m) => ({ default: m.CanvasEditor }))
 );
-const GraphView = React.lazy(() =>
+const GraphView = lazyWithRetry(() =>
   import('./components/GraphView').then((m) => ({ default: m.GraphView }))
 );
-const SettingsModal = React.lazy(() =>
+const SettingsModal = lazyWithRetry(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
-const BaseEditor = React.lazy(() =>
+const BaseEditor = lazyWithRetry(() =>
   import('./components/BaseEditor').then((m) => ({ default: m.BaseEditor }))
 );
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
@@ -640,6 +670,10 @@ export const App: React.FC = () => {
   saveStateRef.current = saveState;
   const workspaceViewRef = useRef<MainWorkspaceView>('editor');
   workspaceViewRef.current = workspaceView;
+  const isMobileRef = useRef<boolean>(isMobile);
+  isMobileRef.current = isMobile;
+  const loadVaultIndexRef = useRef<() => Promise<any>>(async () => ({}));
+  const reconcileActiveNoteOnFocusRef = useRef<() => Promise<void>>(async () => {});
   const openRequestRef = useRef(0);
 
   const flushPendingSave = useCallback(async () => {
@@ -1050,7 +1084,7 @@ export const App: React.FC = () => {
   );
 
   const openNoteByPath = useCallback(
-    async (relPath: string, options?: { forceEditMode?: boolean }) => {
+    async (relPath: string, options?: { forceEditMode?: boolean; preserveMode?: boolean }) => {
       const encFolder = findEncryptedFolderForPath(relPath, encryptedFoldersRef.current);
       if (encFolder && !unlockedFoldersStore.isFolderUnlocked(encFolder)) {
         setActiveNote(null);
@@ -1059,6 +1093,7 @@ export const App: React.FC = () => {
       }
 
       const prevPath = activePathRef.current;
+      const isSwitchingNote = prevPath !== relPath;
       const wasDirty = saveStateRef.current === 'dirty' || Boolean(pendingSaveTaskRef.current);
       await flushPendingSave();
 
@@ -1082,7 +1117,9 @@ export const App: React.FC = () => {
           setEditorMode('live');
           requestAnimationFrame(() => editorRef.current?.focusBelowHeading());
         } else if (
-          isMobile &&
+          !options?.preserveMode &&
+          isSwitchingNote &&
+          isMobileRef.current &&
           getMobileReadingDefault() &&
           !logicalRel.endsWith('.base') &&
           !logicalRel.endsWith('.canvas')
@@ -1300,9 +1337,10 @@ export const App: React.FC = () => {
       clientLogger.debug('sync', `SyncEngine state -> "${state}"`);
       setSyncState(state);
       if (state === 'synced') {
-        loadVaultIndex().catch(() => {});
+        loadVaultIndexRef.current().catch(() => {});
         if (activePathRef.current) {
-          openNoteByPath(activePathRef.current).catch(() => {});
+          // Reconcile without clobbering active edits or kicking mobile users out of edit mode
+          reconcileActiveNoteOnFocusRef.current().catch(() => {});
         }
       }
     });
@@ -1316,7 +1354,7 @@ export const App: React.FC = () => {
       unsubSync();
       unsubConflicts();
     };
-  }, [loadVaultIndex, openNoteByPath]);
+  }, []);
 
   // Memoized lookup maps for instant client-side [[Wiki-Link]] resolution
   const linkLookup = useMemo(() => {
@@ -2199,13 +2237,11 @@ export const App: React.FC = () => {
   }, [authenticated]);
 
   // Keep latest callbacks in refs so the WebSocket effect mounts strictly once per auth session
-  const loadVaultIndexRef = useRef(loadVaultIndex);
   loadVaultIndexRef.current = loadVaultIndex;
   const scheduleIndexRefreshRef = useRef(scheduleIndexRefresh);
   scheduleIndexRefreshRef.current = scheduleIndexRefresh;
   const openNoteByPathRef = useRef(openNoteByPath);
   openNoteByPathRef.current = openNoteByPath;
-  const reconcileActiveNoteOnFocusRef = useRef(reconcileActiveNoteOnFocus);
   reconcileActiveNoteOnFocusRef.current = reconcileActiveNoteOnFocus;
 
   // Hydrate email configuration status (without secrets) when authenticated
@@ -2331,7 +2367,7 @@ export const App: React.FC = () => {
                   reconcileActiveNoteOnFocusRef.current();
                 } else {
                   clientLogger.info('sync', `External change detected on open note "${currentPath}". Reloading.`);
-                  openNoteByPathRef.current(currentPath);
+                  openNoteByPathRef.current(currentPath, { preserveMode: true });
                 }
               }
             }

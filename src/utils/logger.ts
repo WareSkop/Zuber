@@ -110,11 +110,27 @@ export class ClientLogger {
 
     window.addEventListener('unhandledrejection', (event) => {
       const reason = event.reason;
-      const msg = reason instanceof Error ? reason.message : String(reason);
+      let msg: string;
+      let details: string | undefined;
+      if (reason instanceof Error) {
+        msg = reason.message;
+        details = reason.stack;
+      } else if (reason && typeof reason === 'object') {
+        try {
+          const serialized = JSON.stringify(reason);
+          msg = serialized && serialized !== '{}' ? serialized : (reason.constructor?.name || String(reason));
+          details = serialized;
+        } catch {
+          msg = (reason as any).message || reason.constructor?.name || String(reason);
+          details = String(reason);
+        }
+      } else {
+        msg = String(reason);
+        details = String(reason);
+      }
       if (isBenignResizeObserverError(msg)) {
         return;
       }
-      const details = reason instanceof Error ? reason.stack : String(reason);
       this.error('promise', `Unhandled Rejection: ${msg}`, details);
     });
   }

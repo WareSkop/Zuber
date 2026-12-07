@@ -165,6 +165,44 @@ describe('Phase 1: BottomSheet, Mobile Back Handler, Hook Safety, Board Move She
     expect(closeDrawer).toHaveBeenCalledTimes(1);
   });
 
+  it('useMobileBackHandler coalesces simultaneous close->open transitions without racing history.back()', async () => {
+    const closeSheet = vi.fn();
+    const exitEditMode = vi.fn();
+    const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+
+    const TestHarness: React.FC<{ sheetOpen: boolean; editOpen: boolean }> = ({
+      sheetOpen,
+      editOpen,
+    }) => {
+      useMobileBackHandler(sheetOpen, closeSheet);
+      useMobileBackHandler(editOpen, exitEditMode);
+      return null;
+    };
+
+    try {
+      act(() => {
+        root.render(<TestHarness sheetOpen={true} editOpen={false} />);
+      });
+
+      // Simultaneously close sheet and enter edit mode (e.g. More sheet -> Source mode)
+      act(() => {
+        root.render(<TestHarness sheetOpen={false} editOpen={true} />);
+      });
+
+      // Flush microtasks
+      await Promise.resolve();
+
+      // Must have reused history slot via replaceState without calling history.back()
+      expect(replaceSpy).toHaveBeenCalled();
+      expect(backSpy).not.toHaveBeenCalled();
+      expect(exitEditMode).not.toHaveBeenCalled();
+    } finally {
+      backSpy.mockRestore();
+      replaceSpy.mockRestore();
+    }
+  });
+
   it('BaseBoardSortPopover, BaseFilterPopover, and BaseColumnsModal withstand rapid isOpen toggling on mobile & desktop without hook errors', () => {
     const anchor = document.createElement('button');
     document.body.appendChild(anchor);

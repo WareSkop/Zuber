@@ -1370,6 +1370,10 @@ export function createApp(
         next();
         return;
       }
+      if (req.path.startsWith('/assets/')) {
+        res.status(404).type('text/plain').send('Asset not found');
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

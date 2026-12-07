@@ -42,27 +42,60 @@ interface BackHandlerEntry {
 const backHandlerStack: BackHandlerEntry[] = [];
 let nextBackHandlerId = 1;
 let ignoreNextPopstateCount = 0;
+let pendingBackCount = 0;
+let backFlushScheduled = false;
 let popstateListenerAttached = false;
 
 export function __resetMobileBackHandlerForTests(): void {
   backHandlerStack.length = 0;
   ignoreNextPopstateCount = 0;
+  pendingBackCount = 0;
+  backFlushScheduled = false;
+}
+
+function flushPendingBackNavigations(): void {
+  backFlushScheduled = false;
+  while (pendingBackCount > 0) {
+    pendingBackCount -= 1;
+    ignoreNextPopstateCount += 1;
+    try {
+      window.history.back();
+      // Decay ignore counter if the browser swallowed history.back() without firing popstate
+      setTimeout(() => {
+        if (ignoreNextPopstateCount > 0) {
+          ignoreNextPopstateCount = Math.max(0, ignoreNextPopstateCount - 1);
+        }
+      }, 400);
+    } catch {
+      ignoreNextPopstateCount = Math.max(0, ignoreNextPopstateCount - 1);
+    }
+  }
 }
 
 function ensurePopstateListener(): void {
   if (popstateListenerAttached || typeof window === 'undefined') return;
   popstateListenerAttached = true;
 
-  window.addEventListener('popstate', () => {
+  window.addEventListener('popstate', (event: PopStateEvent) => {
     if (ignoreNextPopstateCount > 0) {
       ignoreNextPopstateCount -= 1;
       return;
     }
 
-    const top = backHandlerStack.pop();
-    if (top) {
-      top.onClose();
+    const top = backHandlerStack[backHandlerStack.length - 1];
+    if (!top) return;
+
+    // Ignore stale/unrelated popstate events whose history state still matches the active top overlay
+    const stateOverlayId =
+      event.state && typeof event.state === 'object'
+        ? (event.state as { zuberMobileOverlay?: unknown }).zuberMobileOverlay
+        : undefined;
+    if (typeof stateOverlayId === 'number' && stateOverlayId === top.id) {
+      return;
     }
+
+    backHandlerStack.pop();
+    top.onClose();
   });
 }
 
@@ -89,7 +122,14 @@ export function useMobileBackHandler(isOpen: boolean, onClose: () => void): void
     backHandlerStack.push(entry);
 
     try {
-      window.history.pushState({ zuberMobileOverlay: entryId }, '');
+      if (pendingBackCount > 0) {
+        // Another overlay closed in the same commit/tick: reuse its history slot via replaceState
+        // instead of racing an async history.back() against a sync history.pushState().
+        pendingBackCount -= 1;
+        window.history.replaceState({ zuberMobileOverlay: entryId }, '');
+      } else {
+        window.history.pushState({ zuberMobileOverlay: entryId }, '');
+      }
     } catch {
       // Ignore history errors in restricted contexts
     }
@@ -98,13 +138,12 @@ export function useMobileBackHandler(isOpen: boolean, onClose: () => void): void
       const idx = backHandlerStack.findIndex((item) => item.id === entryId);
       if (idx !== -1) {
         // Closed via UI (backdrop tap, close button, swipe-down) rather than popstate:
-        // pop the synthetic history entry cleanly without triggering another close.
+        // defer history.back() to a microtask so simultaneous close->open transitions coalesce safely.
         backHandlerStack.splice(idx, 1);
-        ignoreNextPopstateCount += 1;
-        try {
-          window.history.back();
-        } catch {
-          ignoreNextPopstateCount = Math.max(0, ignoreNextPopstateCount - 1);
+        pendingBackCount += 1;
+        if (!backFlushScheduled) {
+          backFlushScheduled = true;
+          queueMicrotask(flushPendingBackNavigations);
         }
       }
     };
