@@ -440,6 +440,7 @@ export const App: React.FC = () => {
   const [desktopInNoteJumpOpen, setDesktopInNoteJumpOpen] = useState(false);
   const desktopInNoteInputRef = useRef<HTMLInputElement | null>(null);
   const [inNoteSearchQuery, setInNoteSearchQuery] = useState('');
+  const [inNoteSearchRegex, setInNoteSearchRegex] = useState(false);
   const [inNoteSearchIndex, setInNoteSearchIndex] = useState(0);
   const [inNoteMatchCount, setInNoteMatchCount] = useState(0);
   const [folderEncryptModal, setFolderEncryptModal] = useState<{
@@ -4177,6 +4178,7 @@ export const App: React.FC = () => {
                     e.preventDefault();
                     setDesktopInNoteJumpOpen(false);
                     setInNoteSearchQuery('');
+                    setInNoteSearchRegex(false);
                     setInNoteSearchIndex(0);
                     setInNoteMatchCount(0);
                   } else if (e.key === 'Enter' || e.key === 'F3') {
@@ -4187,6 +4189,20 @@ export const App: React.FC = () => {
                   }
                 }}
               />
+              <button
+                type="button"
+                data-testid="desktop-in-note-regex-toggle"
+                className={`search-regex-toggle-btn is-compact ${inNoteSearchRegex ? 'active' : ''}`}
+                aria-pressed={inNoteSearchRegex}
+                aria-label={t('search.regexToggleTitle')}
+                title={t('search.regexToggleTitle')}
+                onClick={() => {
+                  setInNoteSearchRegex((v) => !v);
+                  setInNoteSearchIndex(0);
+                }}
+              >
+                .*
+              </button>
               <span className="in-note-search-jump-counter" data-testid="desktop-in-note-jump-counter">
                 {inNoteMatchCount > 0 ? `${(inNoteSearchIndex % inNoteMatchCount) + 1} / ${inNoteMatchCount}` : '0 / 0'}
               </span>
@@ -4215,6 +4231,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   setDesktopInNoteJumpOpen(false);
                   setInNoteSearchQuery('');
+                  setInNoteSearchRegex(false);
                   setInNoteSearchIndex(0);
                   setInNoteMatchCount(0);
                 }}
@@ -4262,6 +4279,7 @@ export const App: React.FC = () => {
                   allTags={allTagNames}
                   scrollToLine={scrollToLine}
                   inNoteSearchQuery={inNoteSearchQuery}
+                  inNoteSearchRegex={inNoteSearchRegex}
                   inNoteSearchIndex={inNoteSearchIndex}
                   onInNoteMatchCountChange={setInNoteMatchCount}
                   tableWidths={getTableWidthsFromProperties(activeNote.properties)}
@@ -5216,13 +5234,15 @@ export const App: React.FC = () => {
           openNote(targetPath);
           setLeftSidebarOpen(false);
         }}
-        onJumpToInNoteMatch={(query, matchIndex) => {
+        onJumpToInNoteMatch={(query, matchIndex, regexMode) => {
           setInNoteSearchQuery(query);
+          setInNoteSearchRegex(Boolean(regexMode));
           setInNoteSearchIndex(matchIndex);
           if (!isMobile) setDesktopInNoteJumpOpen(true);
         }}
-        onJumpToNoteWithSearch={(targetPath, query, matchIndex) => {
+        onJumpToNoteWithSearch={(targetPath, query, matchIndex, regexMode) => {
           setInNoteSearchQuery(query);
+          setInNoteSearchRegex(Boolean(regexMode));
           setInNoteSearchIndex(matchIndex);
           if (!isMobile) setDesktopInNoteJumpOpen(true);
           openNote(targetPath);

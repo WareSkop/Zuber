@@ -434,7 +434,7 @@ Alle `/api/*`-Endpunkte (außer `/api/auth/*`) sind durch [`authMiddleware`](../
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/vault/graph` | Liefert die gecachten Knoten und Kanten für die Graph-Ansicht ($O(1)$ bei Cache-Hit). | — | `GraphData` |
 | `GET` | `/api/vault/backlinks` | Berechnet alle eingehenden Links auf die angegebene Notiz. | `?path=Ordner/Notiz.md` | `{ backlinks: BacklinkItem[] }` |
-| `GET` | `/api/vault/search` | Volltext-, Dateinamen-, Alias- und `#tag`-Suche über den In-Memory-Index. | `?q=Suchbegriff` | `{ results: SearchResultItem[] }` (max. 60 Treffer) |
+| `GET` | `/api/vault/search` | Volltext-, Dateinamen-, Alias- und `#tag`-Suche über den In-Memory-Index (inkl. Inline-`/pattern/`-Regex & explizitem Regex-Modus). | `?q=Suchbegriff&tag=...&sort=relevance\|newest&regex=1` | `{ results: SearchResultItem[] }` (max. 60 Treffer) |
 | `GET` | `/api/vault/resolve` | Löst ein Wiki-Link- oder Markdown-Link-Ziel in einen existierenden Vault-Pfad oder einen Vorschlagspfad für neue Notizen auf. | `?target=Linkziel&from=Quell/Notiz.md` | `{ exists: boolean, path: string, kind: AttachmentKind }` |
 
 ### 2.4 Anhänge (Bilder, PDFs, Audio, Video, sonstige Dateien)

@@ -632,4 +632,32 @@ views:
     expect(result.properties.find((p) => p.key === 'summary')?.value).toBe('Task: Release Prep (2026-12-03)');
     expect(result.properties.find((p) => p.key === 'tags')?.value).toEqual(['task', 'Release Prep']);
   });
+
+  it('round-trips matches and !matches regex filter rules including backslashes', () => {
+    const positiveRule = {
+      id: 'r1',
+      field: 'file.name',
+      operator: 'matches' as const,
+      value: '^2026-\\d{2}-\\d{2}',
+    };
+    const posExpr = ruleToExpression(positiveRule);
+    expect(posExpr).toBe('file.name.matches("^2026-\\\\d{2}-\\\\d{2}")');
+    const parsedPos = expressionToRule(posExpr, 'r1');
+    expect(parsedPos.field).toBe('file.name');
+    expect(parsedPos.operator).toBe('matches');
+    expect(parsedPos.value).toBe('^2026-\\d{2}-\\d{2}');
+
+    const negRule = {
+      id: 'r2',
+      field: 'status',
+      operator: '!matches' as const,
+      value: '^(done|archived)$',
+    };
+    const negExpr = ruleToExpression(negRule);
+    expect(negExpr).toBe('!status.matches("^(done|archived)$")');
+    const parsedNeg = expressionToRule(negExpr, 'r2');
+    expect(parsedNeg.field).toBe('status');
+    expect(parsedNeg.operator).toBe('!matches');
+    expect(parsedNeg.value).toBe('^(done|archived)$');
+  });
 });

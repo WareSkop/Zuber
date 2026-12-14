@@ -291,6 +291,7 @@ export interface LivePreviewEditorProps {
   onUpdateTableWidths?: (headerSignature: string, widths: number[], currentBody?: string) => void;
   onRenameTableWidthSignature?: (oldSignature: string, newSignature: string, currentBody?: string) => void;
   inNoteSearchQuery?: string;
+  inNoteSearchRegex?: boolean;
   inNoteSearchIndex?: number;
   onInNoteMatchCountChange?: (count: number) => void;
   isResearchOpen?: boolean;
@@ -300,12 +301,13 @@ export interface LivePreviewEditorProps {
 interface InNoteSearchState {
   query: string;
   activeIndex: number;
+  regexMode: boolean;
 }
 
 const setInNoteSearchEffect = StateEffect.define<InNoteSearchState>();
 
 const inNoteSearchField = StateField.define<InNoteSearchState>({
-  create: () => ({ query: '', activeIndex: 0 }),
+  create: () => ({ query: '', activeIndex: 0, regexMode: false }),
   update(value, tr) {
     for (const effect of tr.effects) {
       if (effect.is(setInNoteSearchEffect)) {
@@ -316,8 +318,8 @@ const inNoteSearchField = StateField.define<InNoteSearchState>({
   },
   provide: (f) =>
     EditorView.decorations.compute([f], (state) => {
-      const { query, activeIndex } = state.field(f);
-      const parsed = parseSearchQuery(query);
+      const { query, activeIndex, regexMode } = state.field(f);
+      const parsed = parseSearchQuery(query, { regexMode });
       if (!parsed.hasTerms || parsed.required.length === 0) return Decoration.none;
       const spans = findRegexMatchesInText(state.doc.toString(), parsed);
       const builder = new RangeSetBuilder<Decoration>();
@@ -2715,6 +2717,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
     onSelectTag,
     onRequestEditMode,
     inNoteSearchQuery = '',
+    inNoteSearchRegex = false,
     inNoteSearchIndex = 0,
     onInNoteMatchCountChange,
     isResearchOpen = false,
@@ -4790,7 +4793,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
   onInNoteMatchCountChangeRef.current = onInNoteMatchCountChange;
 
   useEffect(() => {
-    const trimmed = inNoteSearchQuery.trim();
+    const effectiveQuery = inNoteSearchRegex ? inNoteSearchQuery : inNoteSearchQuery.trim();
     if (mode === 'reading') {
       const container = readingContainerRef.current;
       if (!container) return;
@@ -4807,7 +4810,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
         parent.normalize();
       }
 
-      const parsed = parseSearchQuery(trimmed);
+      const parsed = parseSearchQuery(effectiveQuery, { regexMode: inNoteSearchRegex });
       if (!parsed.hasTerms || parsed.required.length === 0) {
         onInNoteMatchCountChangeRef.current?.(0);
         return;
@@ -4861,10 +4864,10 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
 
     const view = viewRef.current;
     if (!view) return;
-    const parsed = parseSearchQuery(trimmed);
-    if (!trimmed || !parsed.hasTerms || parsed.required.length === 0) {
+    const parsed = parseSearchQuery(effectiveQuery, { regexMode: inNoteSearchRegex });
+    if (!effectiveQuery || !parsed.hasTerms || parsed.required.length === 0) {
       onInNoteMatchCountChangeRef.current?.(0);
-      view.dispatch({ effects: setInNoteSearchEffect.of({ query: '', activeIndex: 0 }) });
+      view.dispatch({ effects: setInNoteSearchEffect.of({ query: '', activeIndex: 0, regexMode: false }) });
       return;
     }
 
@@ -4876,7 +4879,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
       ? ((inNoteSearchIndex % positions.length) + positions.length) % positions.length
       : 0;
     const effects: StateEffect<unknown>[] = [
-      setInNoteSearchEffect.of({ query: inNoteSearchQuery, activeIndex: safeIdx }),
+      setInNoteSearchEffect.of({ query: effectiveQuery, activeIndex: safeIdx, regexMode: inNoteSearchRegex }),
     ];
     if (positions.length > 0) {
       effects.push(EditorView.scrollIntoView(positions[safeIdx], { y: 'center' }));
@@ -4890,7 +4893,7 @@ export const LivePreviewEditor = forwardRef<LivePreviewEditorRef, LivePreviewEdi
         }
       });
     }
-  }, [inNoteSearchQuery, inNoteSearchIndex, mode, body, rawContent, notePath]);
+  }, [inNoteSearchQuery, inNoteSearchRegex, inNoteSearchIndex, mode, body, rawContent, notePath]);
 
   if (mode === 'reading') {
     return (

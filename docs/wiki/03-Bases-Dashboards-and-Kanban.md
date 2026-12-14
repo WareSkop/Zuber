@@ -40,7 +40,7 @@ You can switch between the **Visual View** and **YAML Source** at any time using
 
 - **Table View (`type: table`):** Resize columns by dragging column borders, reorder columns via drag & drop, click column headers to sort, and **edit frontmatter properties inline** (text, numbers, checkboxes) with automatic write-back to the underlying `.md` note.
 - **Cards View (`type: cards`):** Displays notes as responsive cards with configurable properties, folder pills, and tags.
-- **Visual Filter Builder:** Click **Filter** in the Base Toolbar to add rules using `file.inFolder`, `file.hasTag`, `file.hasLink`, `file.name`, `file.ext`, or any frontmatter property (`==`, `!=`, `contains`, `startsWith`, `>`, `<`, `isEmpty`, `!isEmpty`). Active rules appear as dismissible **Filter Chips** below the toolbar.
+- **Visual Filter Builder:** Click **Filter** in the Base Toolbar to add rules using `file.inFolder`, `file.hasTag`, `file.hasLink`, `file.name`, `file.ext`, or any frontmatter property (`==`, `!=`, `contains`, `startsWith`, `matches` / `!matches` Regex, `>`, `<`, `isEmpty`, `!isEmpty`). Active rules appear as dismissible **Filter Chips** below the toolbar.
 
 ![Base Table View with Visual Filter Chips](images/10-base-table-filters.png)
 

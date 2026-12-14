@@ -25,6 +25,7 @@ import {
   extractMatchSnippet,
   parseSearchQuery,
   scoreSearchMatch,
+  type SearchParseOptions,
   type SearchSortMode,
 } from '../shared/searchEngine';
 import {
@@ -1561,7 +1562,8 @@ export class VaultService {
   public searchVault(
     query: string,
     tagFilter?: string,
-    sort: SearchSortMode = 'relevance'
+    sort: SearchSortMode = 'relevance',
+    options?: SearchParseOptions
   ): {
     path: string;
     name: string;
@@ -1570,9 +1572,17 @@ export class VaultService {
     score: number;
     mtime: number;
   }[] {
-    const parsedQuery = parseSearchQuery(query);
+    const parsedQuery = parseSearchQuery(query, options);
+    if (parsedQuery.regexError) {
+      return [];
+    }
     const cleanTag = tagFilter?.replace(/^#+/, '').toLowerCase();
     const nowMs = Date.now();
+    const hasUserRegex =
+      parsedQuery.isRegexMode ||
+      parsedQuery.required.some((t) => t.isRegex) ||
+      parsedQuery.excluded.some((t) => t.isRegex);
+    const regexDeadlineMs = hasUserRegex ? nowMs + 500 : Infinity;
     const results: {
       path: string;
       name: string;
@@ -1583,6 +1593,7 @@ export class VaultService {
     }[] = [];
 
     for (const note of this.notes.values()) {
+      if (hasUserRegex && Date.now() > regexDeadlineMs) break;
       if (note.path.toLowerCase().endsWith('.zenc') || note.path.endsWith('.zuber-lock.json')) continue;
       if (cleanTag && !note.tags.some((t) => t.toLowerCase() === cleanTag)) continue;
 

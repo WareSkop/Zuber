@@ -62,6 +62,7 @@ Zuber uses a unified whole-word search engine (`shared/searchEngine.ts`) across 
 
 - **Unified Search (`Ctrl+Shift+F` / Mobile Search):** Search across `Full Text`, `In Note`, `Files`, and `Commands` with:
   - **Whole-Word Default** (`\b...\b`), `*` wildcards (`docker*`), `+required` / `-excluded` terms, and `"exact phrases"`.
+  - **Hybrid Regex Search:** Toggle the compact **`.*`** button in the Sidebar Search, Unified Search Modal, or Floating In-Note Jump Bar to match the entire query as a multiline regex (`^## `, `^- \[ \]`, `https://...`), or use Obsidian-style inline `/pattern/` expressions combinable with `+`/`-` operators (e.g. `+/^##\s+TODO/ -/archiv/` or `/TODO/c` for case-sensitive matching).
   - Toggleable **`?` Syntax Help** banner and **Relevance | Newest** result sorting.
 - **Floating In-Note Jump Bar (`Ctrl+F` / `Cmd+F`):** Opens an inline match counter (`N / M`) with `▲` / `▼` (`Enter`/`F3`, `Shift+Enter`/`Shift+F3`) navigation in both Live-Preview and Reading Mode.
 - **Quick Switcher (`Ctrl+O` / `Cmd+O`):** Fuzzy-search across note titles, paths, and aliases to jump immediately with `Enter`.

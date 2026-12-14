@@ -218,6 +218,7 @@ const FileSidebarImpl: React.FC<FileSidebarProps> = ({
     'Tägliche Notizen': true,
   });
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchRegex, setSearchRegex] = useState(false);
   const [searchSort, setSearchSort] = useState<'relevance' | 'newest'>('relevance');
   const [searchResults, setSearchResults] = useState<
     {
@@ -691,7 +692,7 @@ const FileSidebarImpl: React.FC<FileSidebarProps> = ({
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
-        const res = await api.search(searchQuery, selectedTagFilter || undefined, searchSort);
+        const res = await api.search(searchQuery, selectedTagFilter || undefined, searchSort, searchRegex);
         setSearchResults(res.results);
       } catch {
         setSearchResults([]);
@@ -701,7 +702,7 @@ const FileSidebarImpl: React.FC<FileSidebarProps> = ({
     }, 180);
 
     return () => clearTimeout(timer);
-  }, [searchQuery, selectedTagFilter, activeTab, searchSort]);
+  }, [searchQuery, selectedTagFilter, activeTab, searchSort, searchRegex]);
 
   const toggleFolder = (folderPath: string) => {
     setExpandedFolders((prev) => ({
@@ -2044,6 +2045,17 @@ const FileSidebarImpl: React.FC<FileSidebarProps> = ({
                 <X size={14} />
               </button>
             )}
+            <button
+              type="button"
+              data-testid="sidebar-search-regex-toggle"
+              className={`search-regex-toggle-btn is-compact ${searchRegex ? 'active' : ''}`}
+              aria-pressed={searchRegex}
+              aria-label={t('search.regexToggleTitle')}
+              title={t('search.regexToggleTitle')}
+              onClick={() => setSearchRegex((v) => !v)}
+            >
+              .*
+            </button>
           </div>
 
           <div className="search-sort-bar" style={{ padding: '4px 10px 6px' }}>

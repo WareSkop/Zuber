@@ -3,12 +3,13 @@ import {
   findRegexMatchesInText,
   parseSearchQuery,
   scoreSearchMatch,
+  type SearchParseOptions,
   type SearchScope,
   type SearchSortMode,
   type SnippetRange,
 } from '../../shared/searchEngine';
 
-export type { SearchScope, SearchSortMode, SnippetRange };
+export type { SearchParseOptions, SearchScope, SearchSortMode, SnippetRange };
 
 export interface InNoteMatch {
   index: number;
@@ -45,8 +46,12 @@ export interface FullTextNoteHit {
  * Finds all matches of `query` in `text` using the unified SearchEngine
  * (whole-word default, * wildcards, +/- boolean operators, and "phrases").
  */
-export function findInNoteMatches(text: string, query: string): InNoteMatch[] {
-  const parsed = parseSearchQuery(query);
+export function findInNoteMatches(
+  text: string,
+  query: string,
+  options?: SearchParseOptions
+): InNoteMatch[] {
+  const parsed = parseSearchQuery(query, options);
   if (!parsed.hasTerms || parsed.required.length === 0 || !text) return [];
 
   const spans = findRegexMatchesInText(text, parsed);
@@ -106,9 +111,11 @@ export function wrapMatchIndex(
 export function searchVaultFiles(
   files: Array<{ path: string; name?: string; folder?: string; extension?: string; mtime?: number }>,
   query: string,
-  limit = 60
+  limit = 60,
+  options?: SearchParseOptions
 ): FileSearchHit[] {
-  const parsed = parseSearchQuery(query);
+  const parsed = parseSearchQuery(query, options);
+  if (parsed.regexError) return [];
   const scored: Array<FileSearchHit & { _score: number }> = [];
   const nowMs = Date.now();
 
@@ -176,9 +183,10 @@ export function searchNotesFullTextOffline(
   }>,
   query: string,
   limit = 50,
-  sort: SearchSortMode = 'relevance'
+  sort: SearchSortMode = 'relevance',
+  options?: SearchParseOptions
 ): FullTextNoteHit[] {
-  const parsed = parseSearchQuery(query);
+  const parsed = parseSearchQuery(query, options);
   if (!parsed.hasTerms) return [];
 
   const nowMs = Date.now();

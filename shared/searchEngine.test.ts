@@ -113,4 +113,69 @@ describe('Unified Search Engine (shared/searchEngine.ts)', () => {
     );
     expect(offline[0].path).toBe('New.md');
   });
+
+  it('supports explicit regexMode with multiline anchors (^/$), preserved spaces, and unescaped slashes', () => {
+    const headingQuery = parseSearchQuery('^## ', { regexMode: true });
+    expect(headingQuery.hasTerms).toBe(true);
+    expect(headingQuery.isRegexMode).toBe(true);
+    expect(headingQuery.regexError).toBeUndefined();
+
+    const body = '# Intro\n## Roadmap\nText with ## inline\n## Release';
+    expect(scoreSearchMatch({ path: 'Plan.md', body }, headingQuery)).not.toBeNull();
+    const matches = findInNoteMatches(body, '^## ', { regexMode: true });
+    expect(matches).toHaveLength(2);
+    expect(matches.map((m) => m.line)).toEqual([2, 4]);
+
+    const urlQuery = parseSearchQuery('https://example\\.org/\\w+', { regexMode: true });
+    expect(scoreSearchMatch({ path: 'Links.md', body: 'Visit https://example.org/docs now' }, urlQuery)).not.toBeNull();
+    expect(scoreSearchMatch({ path: 'Links.md', body: 'Visit http://example.org/docs now' }, urlQuery)).toBeNull();
+  });
+
+  it('supports inline Obsidian-style /pattern/ syntax combinable with +/- operators and flags without breaking paths', () => {
+    // Path with slashes must NOT be treated as regex
+    const pathQuery = parseSearchQuery('Tasks/Setup-Reverse-Proxy.md');
+    expect(pathQuery.required).toHaveLength(1);
+    expect(pathQuery.required[0].isRegex).toBeFalsy();
+
+    // Inline regex with escaped slash and exclusion
+    const combined = parseSearchQuery('+/^##\\s+TODO/ -/archiv/');
+    expect(combined.hasTerms).toBe(true);
+    expect(combined.required[0].isRegex).toBe(true);
+    expect(combined.excluded[0].isRegex).toBe(true);
+
+    expect(
+      scoreSearchMatch({ path: 'Active.md', body: '# Note\n## TODO Fix bug' }, combined)
+    ).not.toBeNull();
+    expect(
+      scoreSearchMatch({ path: 'Old.md', body: '## TODO Fix bug\nIm Archiv' }, combined)
+    ).toBeNull();
+
+    // Escaped slash inside /.../
+    const urlInline = parseSearchQuery('/https?:\\/\\/zuber\\.dev/');
+    expect(scoreSearchMatch({ path: 'Ref.md', body: 'See https://zuber.dev today' }, urlInline)).not.toBeNull();
+
+    // Case-sensitive override flag `c`
+    const cs = parseSearchQuery('/TODO/c');
+    expect(scoreSearchMatch({ path: 'A.md', body: 'TODO item' }, cs)).not.toBeNull();
+    expect(scoreSearchMatch({ path: 'B.md', body: 'todo item' }, cs)).toBeNull();
+  });
+
+  it('handles invalid regex, ReDoS patterns, and zero-length matches safely without crashing or returning all files', () => {
+    const invalid = parseSearchQuery('[unclosed', { regexMode: true });
+    expect(invalid.hasTerms).toBe(false);
+    expect(invalid.regexError).toBeTruthy();
+
+    const redos = parseSearchQuery('(a+)+$', { regexMode: true });
+    expect(redos.hasTerms).toBe(false);
+    expect(redos.regexError).toBeTruthy();
+
+    // Invalid regex must return [] in searchVaultFiles (never all files)
+    expect(
+      searchVaultFiles([{ path: 'A.md' }, { path: 'B.md' }], '[unclosed', 50, { regexMode: true })
+    ).toEqual([]);
+
+    // Zero-length match pattern must not loop infinitely
+    const zeroLen = findInNoteMatches('line1\nline2', '^', { regexMode: true });
+    expect(Array.isArray(zeroLen)).toBe(true);
+  });
 });

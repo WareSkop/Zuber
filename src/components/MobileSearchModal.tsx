@@ -37,13 +37,13 @@ export interface MobileSearchModalProps {
   commands: CommandItem[];
   initialScope?: SearchScope;
   onOpenFile: (path: string) => void;
-  onJumpToInNoteMatch: (query: string, matchIndex: number) => void;
-  onJumpToNoteWithSearch: (path: string, query: string, matchIndex: number) => void;
+  onJumpToInNoteMatch: (query: string, matchIndex: number, regexMode?: boolean) => void;
+  onJumpToNoteWithSearch: (path: string, query: string, matchIndex: number, regexMode?: boolean) => void;
   onOpenSettingsTab: (tab: SettingsTab) => void;
 }
 
-function renderHighlightedText(text: string, query: string): React.ReactNode {
-  const parsed = parseSearchQuery(query);
+function renderHighlightedText(text: string, query: string, regexMode = false): React.ReactNode {
+  const parsed = parseSearchQuery(query, { regexMode });
   if (!parsed.hasTerms || parsed.required.length === 0) return text;
   const spans = findRegexMatchesInText(text, parsed);
   if (spans.length === 0) return text;
@@ -100,6 +100,7 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
         : 'files'
   );
   const [query, setQuery] = useState('');
+  const [regexMode, setRegexMode] = useState(false);
   const [sortMode, setSortMode] = useState<SearchSortMode>('relevance');
   const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -117,6 +118,7 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
           : 'files';
     setScope(targetScope);
     setQuery('');
+    setRegexMode(false);
     setSelectedIndex(0);
     setShowSyntaxHelp(false);
     const timer = window.setTimeout(() => {
@@ -151,18 +153,18 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
 
   const inNoteMatches = useMemo(() => {
     if (scope !== 'in-note' || !activeNote) return [];
-    return findInNoteMatches(activeNote.body ?? '', query);
-  }, [scope, activeNote, query]);
+    return findInNoteMatches(activeNote.body ?? '', query, { regexMode });
+  }, [scope, activeNote, query, regexMode]);
 
   const fileHits = useMemo(() => {
     if (scope !== 'files') return [];
-    return searchVaultFiles(allFiles, query, 60);
-  }, [scope, allFiles, query]);
+    return searchVaultFiles(allFiles, query, 60, { regexMode });
+  }, [scope, allFiles, query, regexMode]);
 
   const fullTextHits = useMemo(() => {
     if (scope !== 'fulltext') return [];
-    return searchNotesFullTextOffline(offlineNotes, query, 50, sortMode);
-  }, [scope, offlineNotes, query, sortMode]);
+    return searchNotesFullTextOffline(offlineNotes, query, 50, sortMode, { regexMode });
+  }, [scope, offlineNotes, query, sortMode, regexMode]);
 
   const settingsAndCommands = useMemo(() => {
     if (scope !== 'settings') return { tabs: [], cmds: [] as CommandItem[] };
@@ -248,9 +250,11 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
     }
     if (e.key === 'Enter') {
       e.preventDefault();
+      const effectiveQuery = regexMode ? query : query.trim();
       if (scope === 'in-note' && inNoteMatches.length > 0) {
         const target = inNoteMatches[selectedIndex] || inNoteMatches[0];
-        onJumpToInNoteMatch(query.trim(), target.index);
+        if (regexMode) onJumpToInNoteMatch(effectiveQuery, target.index, true);
+        else onJumpToInNoteMatch(effectiveQuery, target.index);
         onClose();
       } else if (scope === 'files' && fileHits.length > 0) {
         const target = fileHits[selectedIndex] || fileHits[0];
@@ -258,7 +262,8 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
         onClose();
       } else if (scope === 'fulltext' && fullTextHits.length > 0) {
         const target = fullTextHits[selectedIndex] || fullTextHits[0];
-        onJumpToNoteWithSearch(target.path, query.trim(), 0);
+        if (regexMode) onJumpToNoteWithSearch(target.path, effectiveQuery, 0, true);
+        else onJumpToNoteWithSearch(target.path, effectiveQuery, 0);
         onClose();
       } else if (scope === 'settings') {
         const tabLen = settingsAndCommands.tabs.length;
@@ -321,6 +326,23 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
             />
           </div>
 
+          {scope !== 'settings' && (
+            <button
+              type="button"
+              data-testid="mobile-search-regex-toggle"
+              className={`search-regex-toggle-btn ${regexMode ? 'active' : ''}`}
+              aria-pressed={regexMode}
+              title={t('search.regexToggleTitle')}
+              aria-label={t('search.regexToggleTitle')}
+              onClick={() => {
+                setRegexMode((v) => !v);
+                setSelectedIndex(0);
+              }}
+            >
+              .*
+            </button>
+          )}
+
           <button
             type="button"
             className={`search-syntax-help-btn ${showSyntaxHelp ? 'active' : ''}`}
@@ -363,13 +385,14 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
                   type="button"
                   className={`mobile-search-result-item ${idx === selectedIndex ? 'is-selected' : ''}`}
                   onClick={() => {
-                    onJumpToInNoteMatch(query.trim(), m.index);
+                    if (regexMode) onJumpToInNoteMatch(query, m.index, true);
+                    else onJumpToInNoteMatch(query.trim(), m.index);
                     onClose();
                   }}
                 >
                   <div className="mobile-search-result-meta">L{m.line}</div>
                   <div className="mobile-search-result-preview">
-                    {renderHighlightedText(m.lineText, query)}
+                    {renderHighlightedText(m.lineText, query, regexMode)}
                   </div>
                 </button>
               ))}
@@ -446,7 +469,8 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
                   type="button"
                   className={`mobile-search-result-item ${idx === selectedIndex ? 'is-selected' : ''}`}
                   onClick={() => {
-                    onJumpToNoteWithSearch(hit.path, query.trim(), 0);
+                    if (regexMode) onJumpToNoteWithSearch(hit.path, query, 0, true);
+                    else onJumpToNoteWithSearch(hit.path, query.trim(), 0);
                     onClose();
                   }}
                 >
@@ -457,7 +481,7 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
                       <span className="mobile-search-hit-badge">{hit.matchCount}</span>
                     </div>
                     <div className="mobile-search-result-preview">
-                      {renderHighlightedText(hit.snippet, query)}
+                      {renderHighlightedText(hit.snippet, query, regexMode)}
                     </div>
                   </div>
                 </button>

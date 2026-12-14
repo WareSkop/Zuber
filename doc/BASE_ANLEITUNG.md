@@ -288,6 +288,7 @@ Auf String-Werten stehen sichere Methoden zur Verfügung:
 - `.includes('suchtext')`
 - `.startsWith('präfix')`
 - `.endsWith('suffix')`
+- `.matches('regex-pattern')` / `!.matches('regex-pattern')` *(Regex-Filter, case-insensitive & multiline, funktioniert auch auf Listen-Properties wie `tags`)*
 - `.length`
 
 *Beispiel:*

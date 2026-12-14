@@ -1535,6 +1535,18 @@ Weitere Punkte folgen.`,
         // Boolean + and -: '+zuber -archiv' excludes Archiv.md
         const boolRes = searchSvc.searchVault('+zuber -archiv');
         expect(boolRes.map((r) => r.path)).toEqual(['Zuber.md', 'Entwicklung.md']);
+
+        // Explicit regexMode with multiline anchor
+        const regexRes = searchSvc.searchVault('^# (Zuber|Rezept)$', undefined, 'relevance', { regexMode: true });
+        expect(regexRes.map((r) => r.path).sort()).toEqual(['Rezept.md', 'Zuber.md']);
+
+        // Inline /pattern/ combined with -exclusion
+        const inlineRegexRes = searchSvc.searchVault('/zuber\\w*/ -/suppe/');
+        expect(inlineRegexRes.some((r) => r.path === 'Rezept.md')).toBe(false);
+        expect(inlineRegexRes.some((r) => r.path === 'Zuber.md')).toBe(true);
+
+        // Invalid regex must return empty array (not all notes)
+        expect(searchSvc.searchVault('[invalid', undefined, 'relevance', { regexMode: true })).toEqual([]);
       } finally {
         fs.rmSync(searchTmp, { recursive: true, force: true });
       }

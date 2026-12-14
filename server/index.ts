@@ -617,7 +617,8 @@ export function createApp(
       const q = String(req.query.q || '');
       const tag = req.query.tag ? String(req.query.tag) : undefined;
       const sort = req.query.sort === 'newest' ? 'newest' : 'relevance';
-      const results = vaultService.searchVault(q, tag, sort);
+      const regex = req.query.regex === '1' || req.query.regex === 'true';
+      const results = vaultService.searchVault(q, tag, sort, { regexMode: regex });
       res.json({ results });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });

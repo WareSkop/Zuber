@@ -901,6 +901,9 @@
     "filterOpContains": "contains",
     "filterOpNotContains": "does not contain",
     "filterOpStartsWith": "starts with",
+    "filterOpMatches": "matches regex (.*)",
+    "filterOpNotMatches": "does not match regex",
+    "filterRegexPlaceholder": "Regex (e.g. ^2026-\\d{2})",
     "filterOpIsEmpty": "is empty",
     "filterOpIsNotEmpty": "is not empty",
     "filterOpEquals": "equals (==)",
@@ -1053,7 +1056,8 @@
     "sortRelevance": "Relevance",
     "sortNewest": "Newest first",
     "syntaxHelpTitle": "Search Syntax",
-    "syntaxHelpBody": "word = whole word · word* = wildcard · +a +b = both · -word = exclude · \"exact phrase\""
+    "syntaxHelpBody": "word = whole word · word* = wildcard · +a +b = both · -word = exclude · \"exact phrase\" · /regex/ = regex (multiline ^/$) · .* = regex mode",
+    "regexToggleTitle": "Toggle Regex mode (.*)"
   },
   "encryption": {
     "encryptFolder": "Encrypt Folder…",

@@ -15469,6 +15469,50 @@ p:has(.embedded-canvas-container) {
   border-color: var(--accent-color, #d4af37);
 }
 
+.search-regex-toggle-btn {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.search-regex-toggle-btn.is-compact {
+  min-width: 26px;
+  min-height: 24px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+.search-regex-toggle-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-color, #d4af37);
+}
+
+.search-regex-toggle-btn.active {
+  color: var(--accent-color, #d4af37);
+  border-color: var(--accent-color, #d4af37);
+  background: color-mix(in srgb, var(--accent-color, #d4af37) 14%, transparent);
+}
+
+.base-filter-input.is-regex {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
 .search-syntax-help-banner {
   padding: 8px 12px;
   font-size: 12px;

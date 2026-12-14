@@ -130,9 +130,10 @@ export const BaseFilterPopover: React.FC<BaseFilterPopoverProps> = ({
           rule.field === 'file.hasTag' ||
           rule.field === 'file.hasLink';
         const isValueless = rule.operator === 'isEmpty' || rule.operator === '!isEmpty';
+        const isRegexOp = rule.operator === 'matches' || rule.operator === '!matches';
 
         const knownPropertyOptions: SearchableSelectOption[] =
-          !isSpecialFunc && !isValueless && !rule.field.startsWith('file.') && allFiles.length > 0
+          !isSpecialFunc && !isValueless && !isRegexOp && !rule.field.startsWith('file.') && allFiles.length > 0
             ? extractPropertyValues(allFiles, rule.field).map((val) => ({
                 value: val,
                 label: val,
@@ -185,6 +186,8 @@ export const BaseFilterPopover: React.FC<BaseFilterPopoverProps> = ({
                   <option value="!=">{t('base.filterOpNotEquals')}</option>
                   <option value="contains">{t('base.filterOpContains')}</option>
                   <option value="startsWith">{t('base.filterOpStartsWith')}</option>
+                  <option value="matches">{t('base.filterOpMatches')}</option>
+                  <option value="!matches">{t('base.filterOpNotMatches')}</option>
                   <option value="!isEmpty">{t('base.filterOpIsNotEmpty')}</option>
                   <option value="isEmpty">{t('base.filterOpIsEmpty')}</option>
                   <option value=">">{t('base.filterOpGt')}</option>
@@ -245,8 +248,8 @@ export const BaseFilterPopover: React.FC<BaseFilterPopoverProps> = ({
               ) : (
                 <input
                   type="text"
-                  className="base-filter-input"
-                  placeholder={t('base.filterValuePlaceholder')}
+                  className={`base-filter-input ${isRegexOp ? 'is-regex' : ''}`}
+                  placeholder={isRegexOp ? t('base.filterRegexPlaceholder') : t('base.filterValuePlaceholder')}
                   value={String(rule.value ?? '')}
                   onChange={(e) => handleUpdateRule(idx, { value: e.target.value })}
                 />

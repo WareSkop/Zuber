@@ -227,4 +227,50 @@ describe('MobileSearchModal', () => {
 
     expect(onOpenSettingsTab).toHaveBeenCalledWith('appearance');
   });
+
+  it('toggles explicit .* regex mode in MobileSearchModal and matches multiline patterns', async () => {
+    const onJumpToInNoteMatch = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <MobileSearchModal
+            isOpen={true}
+            onClose={vi.fn()}
+            activeNote={{ path: 'Doc.md', body: '# Title\n## Sprint 42\nNote about Sprint 42\n## Sprint 43' }}
+            allFiles={[{ path: 'Doc.md' }]}
+            commands={[]}
+            onOpenFile={vi.fn()}
+            onJumpToInNoteMatch={onJumpToInNoteMatch}
+            onJumpToNoteWithSearch={vi.fn()}
+            onOpenSettingsTab={vi.fn()}
+          />
+        </I18nProvider>
+      );
+    });
+
+    const regexBtn = container.querySelector('[data-testid="mobile-search-regex-toggle"]') as HTMLButtonElement;
+    expect(regexBtn).toBeTruthy();
+    expect(regexBtn.getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      regexBtn.click();
+    });
+    expect(regexBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const input = container.querySelector('[data-testid="mobile-search-input"]') as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, '^## Sprint \\d+');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const items = container.querySelectorAll('.mobile-search-result-item');
+    expect(items).toHaveLength(2);
+
+    await act(async () => {
+      (items[0] as HTMLButtonElement).click();
+    });
+
+    expect(onJumpToInNoteMatch).toHaveBeenCalledWith('^## Sprint \\d+', 0, true);
+  });
 });

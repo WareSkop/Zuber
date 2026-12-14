@@ -522,5 +522,91 @@ views:
       expect(unassignedRow.totalCount).toBe(1);
       expect(unassignedRow.cells['Open'].map((r) => r.file.name)).toEqual(['T3.md']);
     });
+
+    it('evaluates .matches() and !.matches() regex filters on strings, arrays, numbers, missing fields, and invalid patterns', () => {
+      const notes = [
+        {
+          path: 'Tasks/2026-04-01 Release.md',
+          name: '2026-04-01 Release.md',
+          properties: [
+            { key: 'status', value: 'in_progress', type: 'text' as const },
+            { key: 'port', value: 8080, type: 'number' as const },
+            { key: 'tags', value: ['ops/prod', 'release'], type: 'list' as const },
+          ],
+          tags: ['ops/prod', 'release'],
+        },
+        {
+          path: 'Tasks/2025-12-31 Old.md',
+          name: '2025-12-31 Old.md',
+          properties: [
+            { key: 'status', value: 'done', type: 'text' as const },
+            { key: 'port', value: 3000, type: 'number' as const },
+            { key: 'tags', value: ['archive'], type: 'list' as const },
+          ],
+          tags: ['archive'],
+        },
+        {
+          path: 'Tasks/NoStatus.md',
+          name: 'NoStatus.md',
+          properties: [],
+          tags: [],
+        },
+      ];
+
+      // String regex with backslashes
+      const byDate = executeBaseQuery(
+        { filters: 'file.name.matches("^2026-\\\\d{2}-\\\\d{2}")', views: [{ type: 'table', name: 'T' }] },
+        notes,
+        0
+      );
+      expect(byDate.records.map((r) => r.file.name)).toEqual(['2026-04-01 Release.md']);
+
+      // Negated regex including missing property (NoStatus.md must match !status.matches("^done$"))
+      const notDone = executeBaseQuery(
+        { filters: '!status.matches("^done$")', views: [{ type: 'table', name: 'T' }] },
+        notes,
+        0
+      );
+      expect(notDone.records.map((r) => r.file.name)).toEqual(['2026-04-01 Release.md', 'NoStatus.md']);
+
+      // Array property regex
+      const byTagRegex = executeBaseQuery(
+        { filters: 'tags.matches("^ops/")', views: [{ type: 'table', name: 'T' }] },
+        notes,
+        0
+      );
+      expect(byTagRegex.records.map((r) => r.file.name)).toEqual(['2026-04-01 Release.md']);
+
+      // Numeric property coerced to string
+      const byPort = executeBaseQuery(
+        { filters: 'port.matches("^80\\\\d{2}$")', views: [{ type: 'table', name: 'T' }] },
+        notes,
+        0
+      );
+      expect(byPort.records.map((r) => r.file.name)).toEqual(['2026-04-01 Release.md']);
+
+      // Empty regex matches all (non-destructive while editing rule)
+      const emptyPattern = executeBaseQuery(
+        { filters: 'file.name.matches("")', views: [{ type: 'table', name: 'T' }] },
+        notes,
+        0
+      );
+      expect(emptyPattern.totalCount).toBe(3);
+
+      // Invalid / ReDoS pattern safely returns 0 records without throwing
+      const invalidPattern = executeBaseQuery(
+        { filters: 'file.name.matches("[unclosed")', views: [{ type: 'table', name: 'T' }] },
+        notes,
+        0
+      );
+      expect(invalidPattern.totalCount).toBe(0);
+
+      const redosPattern = executeBaseQuery(
+        { filters: 'file.name.matches("(a+)+$")', views: [{ type: 'table', name: 'T' }] },
+        notes,
+        0
+      );
+      expect(redosPattern.totalCount).toBe(0);
+    });
   });
 });

@@ -9,6 +9,8 @@ export type FilterOperator =
   | '<='
   | 'contains'
   | 'startsWith'
+  | 'matches'
+  | '!matches'
   | 'isEmpty'
   | '!isEmpty';
 
@@ -308,7 +310,7 @@ export function ruleToExpression(rule: BaseFilterRule): string {
     return `${field} != null && ${field} != ""`;
   }
 
-  // 4. contains / startsWith
+  // 4. contains / startsWith / matches
   if (rule.operator === 'contains') {
     const cleanStr = escapeFilterStr(val);
     return `${field}.contains("${cleanStr}")`;
@@ -316,6 +318,14 @@ export function ruleToExpression(rule: BaseFilterRule): string {
   if (rule.operator === 'startsWith') {
     const cleanStr = escapeFilterStr(val);
     return `${field}.startsWith("${cleanStr}")`;
+  }
+  if (rule.operator === 'matches') {
+    const cleanStr = escapeFilterStr(val);
+    return `${field}.matches("${cleanStr}")`;
+  }
+  if (rule.operator === '!matches') {
+    const cleanStr = escapeFilterStr(val);
+    return `!${field}.matches("${cleanStr}")`;
   }
 
   // 5. Comparison operators (==, !=, >, <, >=, <=)
@@ -416,6 +426,17 @@ export function expressionToRule(expr: string, idPrefix = 'rule-0'): BaseFilterR
       field: startsWithMatch[1],
       operator: 'startsWith',
       value: unescapeFilterStr(startsWithMatch[2] ?? startsWithMatch[3] ?? ''),
+    };
+  }
+
+  // 6b. matches / !matches: field.matches("...") or !field.matches("...")
+  const regexMatch = trimmed.match(/^(!)?\s*([a-zA-Z0-9_$äöüÄÖÜß.-]+)\.matches\(\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)')\s*\)$/);
+  if (regexMatch) {
+    return {
+      id: ruleId,
+      field: regexMatch[2],
+      operator: regexMatch[1] ? '!matches' : 'matches',
+      value: unescapeFilterStr(regexMatch[3] ?? regexMatch[4] ?? ''),
     };
   }
 

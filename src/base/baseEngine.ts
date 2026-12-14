@@ -1,5 +1,6 @@
 import YAML from 'yaml';
 import { extractLinksAndEmbeds } from '../../shared/markdownUtils';
+import { compileSafeUserRegex } from '../../shared/searchEngine';
 import type {
   BaseDefinition,
   BaseFilterCondition,
@@ -502,9 +503,7 @@ function evaluateSafeExpression(expr: string, context: Record<string, any>): any
         if (FORBIDDEN_PROPS.has(propName)) {
           throw new Error(`Forbidden property access: ${propName}`);
         }
-        if (obj == null) {
-          obj = undefined;
-        } else if (peek()?.type === 'punct' && peek()?.value === '(') {
+        if (peek()?.type === 'punct' && peek()?.value === '(') {
           // Method call on obj
           consume(); // '('
           const args: any[] = [];
@@ -516,15 +515,37 @@ function evaluateSafeExpression(expr: string, context: Record<string, any>): any
             }
           }
           if (peek()?.type === 'punct' && peek()?.value === ')') consume();
-          let fn = obj[propName];
-          if (!fn && propName === 'contains' && typeof obj?.includes === 'function') {
-            fn = obj.includes;
-          }
-          if (typeof fn === 'function') {
-            obj = fn.apply(obj, args);
-          } else {
+          if (propName === 'matches') {
+            const rawPattern = args[0] == null ? '' : String(args[0]);
+            if (!rawPattern) {
+              obj = true;
+            } else if (obj == null) {
+              obj = false;
+            } else {
+              const compiled = compileSafeUserRegex(rawPattern, 'im');
+              if (!compiled.regex) {
+                obj = false;
+              } else if (Array.isArray(obj)) {
+                obj = obj.some((item) => item != null && compiled.regex!.test(String(item)));
+              } else {
+                obj = compiled.regex.test(String(obj));
+              }
+            }
+          } else if (obj == null) {
             obj = undefined;
+          } else {
+            let fn = obj[propName];
+            if (!fn && propName === 'contains' && typeof obj?.includes === 'function') {
+              fn = obj.includes;
+            }
+            if (typeof fn === 'function') {
+              obj = fn.apply(obj, args);
+            } else {
+              obj = undefined;
+            }
           }
+        } else if (obj == null) {
+          obj = undefined;
         } else {
           obj = Object.prototype.hasOwnProperty.call(obj, propName) || propName === 'length'
             ? obj[propName]

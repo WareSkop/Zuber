@@ -901,6 +901,9 @@
     "filterOpContains": "enthält",
     "filterOpNotContains": "enthält nicht",
     "filterOpStartsWith": "beginnt mit",
+    "filterOpMatches": "entspricht Regex (.*)",
+    "filterOpNotMatches": "entspricht nicht Regex",
+    "filterRegexPlaceholder": "Regex (z. B. ^2026-\\d{2})",
     "filterOpIsEmpty": "ist leer",
     "filterOpIsNotEmpty": "ist nicht leer",
     "filterOpEquals": "ist gleich (==)",
@@ -1053,7 +1056,8 @@
     "sortRelevance": "Relevanz",
     "sortNewest": "Neueste zuerst",
     "syntaxHelpTitle": "Suchsyntax",
-    "syntaxHelpBody": "wort = ganzes Wort · wort* = Wildcard · +a +b = beide · -wort = ausschließen · \"genaue Phrase\""
+    "syntaxHelpBody": "wort = ganzes Wort · wort* = Wildcard · +a +b = beide · -wort = ausschließen · \"genaue Phrase\" · /regex/ = Regex (Multiline ^/$) · .* = Regex-Modus",
+    "regexToggleTitle": "Regex-Modus umschalten (.*)"
   },
   "encryption": {
     "encryptFolder": "Ordner verschlüsseln…",

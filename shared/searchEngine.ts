@@ -1,11 +1,16 @@
 export type SearchScope = 'in-note' | 'files' | 'fulltext' | 'settings';
 export type SearchSortMode = 'relevance' | 'newest';
 
+export interface SearchParseOptions {
+  regexMode?: boolean;
+}
+
 export interface SearchTermMatcher {
   raw: string;
   rawLower: string;
   isPhrase: boolean;
   hasWildcard: boolean;
+  isRegex?: boolean;
   negated: boolean;
   regex: RegExp;
   wholeWordRegex?: RegExp;
@@ -16,6 +21,81 @@ export interface ParsedSearchQuery {
   required: SearchTermMatcher[];
   excluded: SearchTermMatcher[];
   hasTerms: boolean;
+  isRegexMode: boolean;
+  regexError?: string;
+}
+
+export const MAX_USER_REGEX_LENGTH = 300;
+const MAX_MATCH_SPANS = 2000;
+
+/**
+ * Heuristic ReDoS guard rejecting catastrophic backtracking patterns
+ * such as nested quantifiers `(a+)+`, `(a*)*`, `(.+)+`, or duplicated alternations `(a|a)+`.
+ */
+export function isUnsafeRegexPattern(pattern: string): boolean {
+  if (!pattern) return false;
+  // Strip escaped characters and character classes so literal `+`/`*` inside `[...]` are not misflagged
+  const sanitized = pattern
+    .replace(/\\./g, 'x')
+    .replace(/\[(?:\\.|[^\]])*\]/g, 'x');
+
+  // Nested quantifiers inside a quantified group: (a+)+, (\w+)*, (a{1,})+
+  if (/\([^()]*[+*][^()]*\)(?:[+*]|\{\d*,\d*\})/.test(sanitized)) {
+    return true;
+  }
+  if (/\([^()]*\{\d+,\d*\}[^()]*\)(?:[+*]|\{\d+,\d*\})/.test(sanitized)) {
+    return true;
+  }
+  // Identical alternation branches with outer quantifier: (a|a)+
+  if (/\((?:\?:)?([^()|]+)\|\1\)(?:[+*]|\{\d*,\d*\})/.test(sanitized)) {
+    return true;
+  }
+  // Repeated unbounded wildcards back-to-back: .*.* or .+.+
+  if (/(?:\.\*|\.\+){2,}/.test(sanitized)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Safely compiles a user-supplied regex pattern with length limit and ReDoS guard.
+ * Defaults to global/case-insensitive/multiline (`gim`) unless overridden.
+ */
+export function compileSafeUserRegex(
+  pattern: string,
+  flags = 'gim'
+): { regex: RegExp | null; error?: string } {
+  if (typeof pattern !== 'string' || pattern.length === 0) {
+    return { regex: null };
+  }
+  if (pattern.length > MAX_USER_REGEX_LENGTH) {
+    return {
+      regex: null,
+      error: `Regex pattern exceeds maximum length of ${MAX_USER_REGEX_LENGTH} characters`,
+    };
+  }
+  if (isUnsafeRegexPattern(pattern)) {
+    return {
+      regex: null,
+      error: 'Regex pattern rejected due to potential catastrophic backtracking',
+    };
+  }
+
+  const uniqueFlags = Array.from(new Set(flags.split('')))
+    .filter((f) => 'gimsu'.includes(f))
+    .join('');
+  const needsUnicode = /\\[pu]\{/.test(pattern);
+  const effectiveFlags =
+    needsUnicode && !uniqueFlags.includes('u') ? `${uniqueFlags}u` : uniqueFlags;
+
+  try {
+    return { regex: new RegExp(pattern, effectiveFlags) };
+  } catch (err) {
+    return {
+      regex: null,
+      error: err instanceof Error ? err.message : 'Invalid regular expression',
+    };
+  }
 }
 
 export interface SearchableDoc {
@@ -93,29 +173,128 @@ function buildMatcher(rawToken: string, isPhrase: boolean, negated: boolean): Se
   }
 }
 
+function buildRegexMatcher(
+  rawPattern: string,
+  flags: string,
+  negated: boolean
+): { matcher: SearchTermMatcher | null; error?: string } {
+  const compiled = compileSafeUserRegex(rawPattern, flags);
+  if (!compiled.regex) {
+    return { matcher: null, error: compiled.error };
+  }
+  return {
+    matcher: {
+      raw: rawPattern,
+      rawLower: rawPattern.toLowerCase(),
+      isPhrase: false,
+      hasWildcard: false,
+      isRegex: true,
+      negated,
+      regex: compiled.regex,
+    },
+  };
+}
+
 /**
  * Parses a search query supporting:
+ * - Explicit regex mode (`options.regexMode === true`): entire input compiled as multiline regex (`gim`)
+ * - Inline Obsidian-style `/pattern/` (optional flags: `i`, `c` case-sensitive, `s`, `m`, `u`), combinable with `+/-`
  * - Quoted phrases: "exact phrase"
  * - Boolean operators: +required, -excluded, implicit AND on whitespace
  * - Whole-word default with Unicode boundaries, or * wildcards
  */
-export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
-  const trimmed = String(rawQuery || '').trim();
+export function parseSearchQuery(
+  rawQuery: string,
+  options?: SearchParseOptions
+): ParsedSearchQuery {
+  const rawStr = String(rawQuery || '');
+  const isRegexMode = Boolean(options?.regexMode);
+
+  if (isRegexMode) {
+    if (!rawStr) {
+      return {
+        rawQuery: '',
+        required: [],
+        excluded: [],
+        hasTerms: false,
+        isRegexMode: true,
+      };
+    }
+    const { matcher, error } = buildRegexMatcher(rawStr, 'gim', false);
+    if (!matcher) {
+      return {
+        rawQuery: rawStr,
+        required: [],
+        excluded: [],
+        hasTerms: false,
+        isRegexMode: true,
+        regexError: error || 'Invalid regular expression',
+      };
+    }
+    return {
+      rawQuery: rawStr,
+      required: [matcher],
+      excluded: [],
+      hasTerms: true,
+      isRegexMode: true,
+    };
+  }
+
+  const trimmed = rawStr.trim();
   if (!trimmed) {
-    return { rawQuery: '', required: [], excluded: [], hasTerms: false };
+    return {
+      rawQuery: '',
+      required: [],
+      excluded: [],
+      hasTerms: false,
+      isRegexMode: false,
+    };
   }
 
   const required: SearchTermMatcher[] = [];
   const excluded: SearchTermMatcher[] = [];
 
-  // Tokenize optional +/- prefix + quoted phrase OR non-whitespace token
-  const tokenRegex = /([+-]?)"([^"]*)"|(\S+)/g;
+  // Tokenize:
+  // 1) Optional +/- prefix + inline /pattern/flags? (escaped \/ allowed inside)
+  // 2) Optional +/- prefix + quoted phrase
+  // 3) Non-whitespace token
+  const tokenRegex = /([+-]?)\/((?:\\\/|[^/\r\n])+)\/([imsuc]*)(?=\s|$)|([+-]?)"([^"]*)"|(\S+)/g;
   let match: RegExpExecArray | null;
 
   while ((match = tokenRegex.exec(trimmed)) !== null) {
     if (match[2] !== undefined) {
       const prefix = match[1] || '';
-      const phrase = match[2].trim();
+      const patternBody = match[2].replace(/\\\//g, '/');
+      const inlineFlags = match[3] || '';
+      const negated = prefix === '-';
+      let flags = 'gm';
+      if (!inlineFlags.includes('c')) {
+        flags += 'i';
+      }
+      if (inlineFlags.includes('s')) {
+        flags += 's';
+      }
+      if (inlineFlags.includes('u')) {
+        flags += 'u';
+      }
+      const { matcher, error } = buildRegexMatcher(patternBody, flags, negated);
+      if (!matcher) {
+        return {
+          rawQuery: trimmed,
+          required: [],
+          excluded: [],
+          hasTerms: false,
+          isRegexMode: false,
+          regexError: error || 'Invalid regular expression',
+        };
+      }
+      (negated ? excluded : required).push(matcher);
+      continue;
+    }
+
+    if (match[5] !== undefined) {
+      const prefix = match[4] || '';
+      const phrase = match[5].trim();
       if (!phrase) continue;
       const negated = prefix === '-';
       const matcher = buildMatcher(phrase, true, negated);
@@ -125,7 +304,7 @@ export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
       continue;
     }
 
-    const token = match[3] || '';
+    const token = match[6] || '';
     if (!token || token === '+' || token === '-') continue;
 
     let negated = false;
@@ -149,6 +328,7 @@ export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
     required,
     excluded,
     hasTerms: required.length > 0 || excluded.length > 0,
+    isRegexMode: false,
   };
 }
 
@@ -224,8 +404,13 @@ export function scoreSearchMatch(
   for (const term of parsedQuery.required) {
     let termMatched = false;
 
-    // Exact title / filename match (+120)
-    if (!term.hasWildcard && (titleLower === term.rawLower || fileName.toLowerCase() === term.rawLower)) {
+    if (term.isRegex) {
+      if (testMatch(term.regex, titleWithoutExt) || testMatch(term.regex, pathText)) {
+        score += 40;
+        termMatched = true;
+      }
+    } else if (!term.hasWildcard && (titleLower === term.rawLower || fileName.toLowerCase() === term.rawLower)) {
+      // Exact title / filename match (+120)
       score += 120;
       termMatched = true;
     } else if (
@@ -252,7 +437,10 @@ export function scoreSearchMatch(
     const bodyCount = countMatches(term.regex, combinedBody, 11);
     if (bodyCount > 0) {
       termMatched = true;
-      if (!term.hasWildcard) {
+      if (term.isRegex) {
+        // Regex match in body (+15) + +2 per additional occurrence (capped at +25)
+        score += 15 + Math.min(25, (bodyCount - 1) * 2);
+      } else if (!term.hasWildcard) {
         // Whole-word match in body (+20) + +3 per additional occurrence (capped at +30)
         score += 20 + Math.min(30, (bodyCount - 1) * 3);
       } else {
@@ -285,10 +473,13 @@ export function findRegexMatchesInText(
     while ((m = rx.exec(text)) !== null) {
       if (m[0].length === 0) {
         rx.lastIndex++;
+        if (rx.lastIndex > text.length) break;
         continue;
       }
       spans.push({ from: m.index, to: m.index + m[0].length });
+      if (spans.length >= MAX_MATCH_SPANS) break;
     }
+    if (spans.length >= MAX_MATCH_SPANS) break;
   }
 
   if (spans.length === 0) return [];
@@ -349,7 +540,9 @@ export function extractMatchSnippet(
     }
   }
 
-  const rawLine = (lines[bestLineIdx] || '').trim();
+  const untrimmedLine = lines[bestLineIdx] || '';
+  const leadingTrim = untrimmedLine.length - untrimmedLine.trimStart().length;
+  const rawLine = untrimmedLine.trim();
   if (!rawLine) {
     const fallback = cleanBody.replace(/\s+/g, ' ').trim();
     return {
@@ -359,7 +552,15 @@ export function extractMatchSnippet(
     };
   }
 
-  const lineSpans = bestSpans.length > 0 ? findRegexMatchesInText(rawLine, parsedQuery) : [];
+  const lineSpans =
+    bestSpans.length > 0
+      ? bestSpans
+          .map((s) => ({
+            from: Math.max(0, s.from - leadingTrim),
+            to: Math.min(rawLine.length, s.to - leadingTrim),
+          }))
+          .filter((s) => s.to > s.from)
+      : [];
   let startOffset = 0;
   let snippet = rawLine;
 
@@ -371,11 +572,12 @@ export function extractMatchSnippet(
     const suffix = endOffset < rawLine.length ? '…' : '';
     snippet = `${prefix}${rawLine.slice(startOffset, endOffset)}${suffix}`;
     const prefixLen = prefix.length;
-    const adjustedRanges = findRegexMatchesInText(snippet, parsedQuery).map((s) => ({
-      start: s.from,
-      end: s.to,
-    }));
-    void prefixLen;
+    const adjustedRanges = lineSpans
+      .map((s) => ({
+        start: Math.max(0, s.from - startOffset) + prefixLen,
+        end: Math.min(endOffset - startOffset, s.to - startOffset) + prefixLen,
+      }))
+      .filter((r) => r.end > r.start && r.start < snippet.length - suffix.length);
     return {
       snippet,
       line: bestLineIdx + 1,

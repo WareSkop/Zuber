@@ -927,7 +927,8 @@ export const api = {
   search(
     q: string,
     tag?: string,
-    sort: 'relevance' | 'newest' = 'relevance'
+    sort: 'relevance' | 'newest' = 'relevance',
+    regex = false
   ): Promise<{
     results: {
       path: string;
@@ -942,6 +943,7 @@ export const api = {
     if (q) params.set('q', q);
     if (tag) params.set('tag', tag);
     if (sort) params.set('sort', sort);
+    if (regex) params.set('regex', '1');
     return apiFetch(`/api/vault/search?${params.toString()}`);
   },
 
