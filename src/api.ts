@@ -1401,4 +1401,18 @@ export const api = {
       timeoutMs: 180000,
     });
   },
+
+  async getFolderTemplates(): Promise<{ folderTemplates: Record<string, string> }> {
+    return apiFetch('/api/vault/folder-templates');
+  },
+
+  async setFolderTemplate(
+    folderPath: string,
+    templatePath: string | null
+  ): Promise<{ ok: boolean; folderTemplates: Record<string, string> }> {
+    return apiFetch('/api/vault/folder-templates', {
+      method: 'PUT',
+      body: JSON.stringify({ folderPath, templatePath }),
+    });
+  },
 };

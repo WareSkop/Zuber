@@ -1,13 +1,15 @@
 import React, { useRef } from 'react';
-import { FileText, Folder, MoreVertical } from 'lucide-react';
+import { ExternalLink, FileText, Folder, MoreVertical } from 'lucide-react';
 import type { BaseRecord } from '../../base/baseEngine';
 import { getPropertyValue, formatDateTime } from '../../base/baseEngine';
-import { normalizeBoardCardColor, type BoardCardColor } from '../../base/baseConfig';
+import { normalizeBoardCardColor, type BasePropertyConfig, type BoardCardColor } from '../../base/baseConfig';
+import { resolveCellLink } from '../../base/baseCellFormat';
 
 export interface BaseBoardCardProps {
   record: BaseRecord;
   columns: string[];
   displayNames: Record<string, string>;
+  propertyConfigs?: Record<string, BasePropertyConfig>;
   groupByProp: string;
   swimlaneProp?: string;
   cardColor?: BoardCardColor;
@@ -25,6 +27,7 @@ export const BaseBoardCard: React.FC<BaseBoardCardProps> = ({
   record,
   columns,
   displayNames,
+  propertyConfigs,
   cardColor,
   isMobile = false,
   readOnly = false,
@@ -119,12 +122,32 @@ export const BaseBoardCard: React.FC<BaseBoardCardProps> = ({
         );
       }
 
+      const propConf = propertyConfigs?.[c];
+      const resolvedLink = !Array.isArray(val) ? resolveCellLink(val, propConf?.type) : null;
+
       return (
         <div key={c} className="base-card-prop-row" data-prop-key={c}>
           <span className="base-prop-key">{dName}:</span>
-          <span className="base-prop-val" title={displayVal}>
-            {displayVal}
-          </span>
+          {resolvedLink ? (
+            <a
+              href={resolvedLink.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="base-prop-val base-cell-link"
+              title={resolvedLink.href}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span className="base-cell-link-label">{resolvedLink.label}</span>
+              <ExternalLink size={11} className="base-cell-link-icon" />
+            </a>
+          ) : (
+            <span
+              className={`base-prop-val ${propConf?.bold ? 'base-col-bold' : ''} ${propConf?.italic ? 'base-col-italic' : ''} ${propConf?.monospace ? 'base-col-mono' : ''}`.trim()}
+              title={displayVal}
+            >
+              {displayVal}
+            </span>
+          )}
         </div>
       );
     })

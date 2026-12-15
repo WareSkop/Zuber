@@ -21,6 +21,7 @@ import {
   extractVaultFolders,
   extractVaultTags,
   type BaseConfig,
+  type BasePropertyConfig,
   type BaseViewConfig,
   type BaseFilterRule,
   type BaseSortRule,
@@ -775,6 +776,31 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
     });
   };
 
+  const handleColumnFormatChange = (col: string, patch: Partial<BasePropertyConfig>) => {
+    const curProperties = config.properties || {};
+    const curColProp = curProperties[col] || {};
+    const nextColProp: BasePropertyConfig = { ...curColProp, ...patch };
+    // Clean up explicit undefined/default values so YAML stays minimal
+    if (nextColProp.type === undefined || nextColProp.type === '') delete nextColProp.type;
+    if (!nextColProp.align || nextColProp.align === 'left') delete nextColProp.align;
+    if (!nextColProp.bold) delete nextColProp.bold;
+    if (!nextColProp.italic) delete nextColProp.italic;
+    if (!nextColProp.monospace) delete nextColProp.monospace;
+    if (!nextColProp.bgColor || nextColProp.bgColor === 'default') delete nextColProp.bgColor;
+
+    const nextProperties = { ...curProperties };
+    if (Object.keys(nextColProp).length === 0) {
+      delete nextProperties[col];
+    } else {
+      nextProperties[col] = nextColProp;
+    }
+
+    commitConfigChange({
+      ...config,
+      properties: Object.keys(nextProperties).length > 0 ? nextProperties : undefined,
+    });
+  };
+
   const handleSortChange = (newSort: BaseSortRule[] | undefined) => {
     const newViews = config.views.map((v, i) => (i === safeViewIndex ? { ...v, sort: newSort } : v));
     commitConfigChange({
@@ -1030,6 +1056,7 @@ export const BaseEditor: React.FC<BaseEditorProps> = ({
             onColumnReorder={handleColumnReorder}
             onColumnHide={handleColumnHide}
             onColumnDisplayNameChange={handleColumnDisplayNameChange}
+            onColumnFormatChange={handleColumnFormatChange}
             onColumnSort={(col, dir) => handleSortChange([{ property: col, direction: dir }])}
             availablePropertiesToAdd={availablePropertiesToAdd}
             onAddColumn={handleColumnAdd}

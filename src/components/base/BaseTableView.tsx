@@ -2,19 +2,31 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
   ArrowUp,
   ArrowDown,
-  ArrowUpDown,
   Plus,
   MoreHorizontal,
   Edit2,
   EyeOff,
-  GripVertical,
-  Check,
   FileText,
-  Calendar,
-  Tag,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  Bold,
+  Italic,
+  Code,
+  ExternalLink,
+  Link2,
 } from 'lucide-react';
 import type { BaseQueryResult, BaseRecord } from '../../base/baseEngine';
 import { getPropertyValue } from '../../base/baseEngine';
+import {
+  VALID_BASE_COLUMN_BG_COLORS,
+  normalizeBaseColumnAlign,
+  normalizeBaseColumnBgColor,
+  type BaseColumnAlign,
+  type BaseColumnBgColor,
+  type BasePropertyConfig,
+} from '../../base/baseConfig';
+import { resolveCellLink } from '../../base/baseCellFormat';
 import { useTranslation } from '../../i18n';
 
 export interface BaseTableViewProps {
@@ -27,6 +39,7 @@ export interface BaseTableViewProps {
   onColumnReorder: (newOrder: string[]) => void;
   onColumnHide: (col: string) => void;
   onColumnDisplayNameChange: (col: string, newName: string) => void;
+  onColumnFormatChange?: (col: string, patch: Partial<BasePropertyConfig>) => void;
   onColumnSort: (col: string, direction: 'asc' | 'desc') => void;
   availablePropertiesToAdd: { key: string; label: string }[];
   onAddColumn: (col: string) => void;
@@ -42,6 +55,7 @@ export const BaseTableView: React.FC<BaseTableViewProps> = ({
   onColumnReorder,
   onColumnHide,
   onColumnDisplayNameChange,
+  onColumnFormatChange,
   onColumnSort,
   availablePropertiesToAdd,
   onAddColumn,
@@ -209,17 +223,32 @@ export const BaseTableView: React.FC<BaseTableViewProps> = ({
               <tr>
                 {queryResult.columns.map((col) => {
                   const displayName = queryResult.columnDisplayNames[col] || col;
+                  const propConf = queryResult.definition?.properties?.[col];
+                  const colAlign: BaseColumnAlign = normalizeBaseColumnAlign(propConf?.align) || 'left';
+                  const colBg: BaseColumnBgColor = normalizeBaseColumnBgColor(propConf?.bgColor) || 'default';
+                  const colType = typeof propConf?.type === 'string' ? propConf.type.trim().toLowerCase() : '';
                   const activeSort = queryResult.view.sort?.find((s) => s.property === col);
                   const width = liveColWidths[col] || columnSizes[col];
                   const isRenaming = editingDisplayNameCol === col;
                   const isDropTarget = dropTargetCol === col;
                   const isDragging = draggedCol === col;
+                  const isSpecialCol = col === 'file.name' || col === 'file.folder' || col === 'tags';
+
+                  const thClasses = [
+                    activeSort ? 'sorted' : '',
+                    isDropTarget ? 'drop-target' : '',
+                    isDragging ? 'is-dragging' : '',
+                    colAlign !== 'left' ? `base-col-align-${colAlign}` : '',
+                    colBg !== 'default' ? `base-col-bg-${colBg}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
 
                   return (
                     <th
                       key={col}
                       style={width ? { width: `${width}px`, minWidth: `${width}px` } : undefined}
-                      className={`${activeSort ? 'sorted' : ''} ${isDropTarget ? 'drop-target' : ''} ${isDragging ? 'is-dragging' : ''}`}
+                      className={thClasses}
                       draggable={!isRenaming}
                       onDragStart={(e) => handleDragStart(e, col)}
                       onDragOver={(e) => handleDragOver(e, col)}
@@ -304,6 +333,142 @@ export const BaseTableView: React.FC<BaseTableViewProps> = ({
                                 <ArrowDown size={13} />
                                 <span>{t('base.sortDescMenu')}</span>
                               </button>
+
+                              {!readOnly && onColumnFormatChange && (
+                                <div
+                                  className="base-col-format-section"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  {!isSpecialCol && (
+                                    <div className="base-col-format-row">
+                                      <span className="base-col-format-label">
+                                        {t('base.formatDisplay', 'Darstellung')}
+                                      </span>
+                                      <div className="base-col-format-pills" role="group">
+                                        {(['auto', 'link', 'text'] as const).map((mode) => {
+                                          const isActive =
+                                            mode === 'auto'
+                                              ? !colType || (colType !== 'link' && colType !== 'url' && colType !== 'text')
+                                              : mode === 'link'
+                                                ? colType === 'link' || colType === 'url'
+                                                : colType === 'text';
+                                          return (
+                                            <button
+                                              key={mode}
+                                              type="button"
+                                              className={`base-col-format-pill ${isActive ? 'active' : ''}`}
+                                              onClick={() =>
+                                                onColumnFormatChange(col, {
+                                                  type: mode === 'auto' ? undefined : mode,
+                                                })
+                                              }
+                                              title={
+                                                mode === 'link'
+                                                  ? t('base.formatTypeLink', 'Link')
+                                                  : mode === 'text'
+                                                    ? t('base.formatTypeText', 'Text')
+                                                    : t('base.formatTypeAuto', 'Auto')
+                                              }
+                                            >
+                                              {mode === 'link' && <Link2 size={11} />}
+                                              <span>
+                                                {mode === 'link'
+                                                  ? t('base.formatTypeLink', 'Link')
+                                                  : mode === 'text'
+                                                    ? t('base.formatTypeText', 'Text')
+                                                    : t('base.formatTypeAuto', 'Auto')}
+                                              </span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  <div className="base-col-format-row">
+                                    <span className="base-col-format-label">
+                                      {t('base.formatAlign', 'Ausrichtung')}
+                                    </span>
+                                    <div className="base-col-format-icon-group">
+                                      <button
+                                        type="button"
+                                        className={`base-col-format-icon-btn ${colAlign === 'left' ? 'active' : ''}`}
+                                        onClick={() => onColumnFormatChange(col, { align: 'left' })}
+                                        title={t('base.alignLeft', 'Linksbündig')}
+                                      >
+                                        <AlignLeft size={13} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`base-col-format-icon-btn ${colAlign === 'center' ? 'active' : ''}`}
+                                        onClick={() => onColumnFormatChange(col, { align: 'center' })}
+                                        title={t('base.alignCenter', 'Zentriert')}
+                                      >
+                                        <AlignCenter size={13} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`base-col-format-icon-btn ${colAlign === 'right' ? 'active' : ''}`}
+                                        onClick={() => onColumnFormatChange(col, { align: 'right' })}
+                                        title={t('base.alignRight', 'Rechtsbündig')}
+                                      >
+                                        <AlignRight size={13} />
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div className="base-col-format-row">
+                                    <span className="base-col-format-label">
+                                      {t('base.formatStyle', 'Textstil')}
+                                    </span>
+                                    <div className="base-col-format-icon-group">
+                                      <button
+                                        type="button"
+                                        className={`base-col-format-icon-btn ${propConf?.bold ? 'active' : ''}`}
+                                        onClick={() => onColumnFormatChange(col, { bold: !propConf?.bold })}
+                                        title={t('base.styleBold', 'Fett')}
+                                      >
+                                        <Bold size={13} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`base-col-format-icon-btn ${propConf?.italic ? 'active' : ''}`}
+                                        onClick={() => onColumnFormatChange(col, { italic: !propConf?.italic })}
+                                        title={t('base.styleItalic', 'Kursiv')}
+                                      >
+                                        <Italic size={13} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`base-col-format-icon-btn ${propConf?.monospace ? 'active' : ''}`}
+                                        onClick={() => onColumnFormatChange(col, { monospace: !propConf?.monospace })}
+                                        title={t('base.styleMonospace', 'Monospace (Code/IP)')}
+                                      >
+                                        <Code size={13} />
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div className="base-col-format-row base-col-format-row-stack">
+                                    <span className="base-col-format-label">
+                                      {t('base.formatBgColor', 'Hintergrund')}
+                                    </span>
+                                    <div className="base-col-color-swatches">
+                                      {VALID_BASE_COLUMN_BG_COLORS.map((swatch) => (
+                                        <button
+                                          key={swatch}
+                                          type="button"
+                                          className={`base-col-color-swatch base-col-swatch-${swatch} ${colBg === swatch ? 'active' : ''}`}
+                                          onClick={() => onColumnFormatChange(col, { bgColor: swatch })}
+                                          title={t(`base.colColor.${swatch}`, swatch)}
+                                          aria-label={t(`base.colColor.${swatch}`, swatch)}
+                                        />
+                                      ))}
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+
                               {col !== 'file.name' && (
                                 <button
                                   type="button"
@@ -377,13 +542,25 @@ export const BaseTableView: React.FC<BaseTableViewProps> = ({
                 <tr key={rec.file.path}>
                   {queryResult.columns.map((col) => {
                     const val = getPropertyValue(rec, col);
+                    const propConf = queryResult.definition?.properties?.[col];
+                    const colAlign: BaseColumnAlign = normalizeBaseColumnAlign(propConf?.align) || 'left';
+                    const colBg: BaseColumnBgColor = normalizeBaseColumnBgColor(propConf?.bgColor) || 'default';
+                    const formatClasses = [
+                      colAlign !== 'left' ? `base-col-align-${colAlign}` : '',
+                      colBg !== 'default' ? `base-col-bg-${colBg}` : '',
+                      propConf?.bold ? 'base-col-bold' : '',
+                      propConf?.italic ? 'base-col-italic' : '',
+                      propConf?.monospace ? 'base-col-mono' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
                     const isEditing = editingCell?.recordPath === rec.file.path && editingCell?.column === col;
                     const isFormula = col.startsWith('formula.');
 
                     // 1. file.name column
                     if (col === 'file.name') {
                       return (
-                        <td key={col} className="base-col-name">
+                        <td key={col} className={`base-col-name ${formatClasses}`.trim()}>
                           <div
                             className="base-name-link"
                             onClick={() => onSelectNote?.(rec.file.path)}
@@ -399,7 +576,7 @@ export const BaseTableView: React.FC<BaseTableViewProps> = ({
                     // 2. file.folder column
                     if (col === 'file.folder') {
                       return (
-                        <td key={col} className="base-col-folder">
+                        <td key={col} className={`base-col-folder ${formatClasses}`.trim()}>
                           <span className="base-folder-text">{rec.file.folder || '/'}</span>
                         </td>
                       );
@@ -408,7 +585,7 @@ export const BaseTableView: React.FC<BaseTableViewProps> = ({
                     // 3. tags column
                     if (col === 'tags') {
                       return (
-                        <td key={col} className="base-col-tags">
+                        <td key={col} className={`base-col-tags ${formatClasses}`.trim()}>
                           {rec.tags.map((t) => (
                             <span key={t} className="base-tag-pill">
                               #{t}
@@ -421,7 +598,7 @@ export const BaseTableView: React.FC<BaseTableViewProps> = ({
                     // 4. Checkbox / Boolean property
                     if (typeof val === 'boolean') {
                       return (
-                        <td key={col} className="base-col-bool">
+                        <td key={col} className={`base-col-bool ${formatClasses}`.trim()}>
                           <input
                             type="checkbox"
                             checked={val}
@@ -436,7 +613,7 @@ export const BaseTableView: React.FC<BaseTableViewProps> = ({
                     // 5. Editing Cell Input
                     if (isEditing) {
                       return (
-                        <td key={col} className="base-col-cell editing">
+                        <td key={col} className={`base-col-cell editing ${formatClasses}`.trim()}>
                           <input
                             type="text"
                             className="base-cell-input"
@@ -453,11 +630,13 @@ export const BaseTableView: React.FC<BaseTableViewProps> = ({
                       );
                     }
 
-                    // 6. Normal Editable Cell
+                    const resolvedLink = !Array.isArray(val) ? resolveCellLink(val, propConf?.type) : null;
+
+                    // 6. Normal Editable Cell (including clickable links)
                     return (
                       <td
                         key={col}
-                        className={`base-col-cell ${!readOnly && !isFormula ? 'editable' : ''}`}
+                        className={`base-col-cell ${!readOnly && !isFormula ? 'editable' : ''} ${resolvedLink ? 'has-link' : ''} ${formatClasses}`.trim()}
                         onClick={() => {
                           if (!readOnly && !isFormula) {
                             setEditingCell({ recordPath: rec.file.path, column: col });
@@ -465,15 +644,45 @@ export const BaseTableView: React.FC<BaseTableViewProps> = ({
                           }
                         }}
                       >
-                        <span className="base-cell-text">
-                          {val === undefined || val === null || val === '' ? (
-                            <span className="base-cell-empty">—</span>
-                          ) : Array.isArray(val) ? (
-                            val.join(', ')
-                          ) : (
-                            String(val)
-                          )}
-                        </span>
+                        {resolvedLink ? (
+                          <div className="base-cell-link-wrap">
+                            <a
+                              href={resolvedLink.href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="base-cell-link"
+                              title={resolvedLink.href}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <span className="base-cell-link-label">{resolvedLink.label}</span>
+                              <ExternalLink size={12} className="base-cell-link-icon" />
+                            </a>
+                            {!readOnly && !isFormula && (
+                              <button
+                                type="button"
+                                className="base-cell-link-edit-btn"
+                                title={t('common.edit', 'Bearbeiten')}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingCell({ recordPath: rec.file.path, column: col });
+                                  setCellDraftValue(val === undefined || val === null ? '' : String(val));
+                                }}
+                              >
+                                <Edit2 size={11} />
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="base-cell-text">
+                            {val === undefined || val === null || val === '' ? (
+                              <span className="base-cell-empty">—</span>
+                            ) : Array.isArray(val) ? (
+                              val.join(', ')
+                            ) : (
+                              String(val)
+                            )}
+                          </span>
+                        )}
                       </td>
                     );
                   })}

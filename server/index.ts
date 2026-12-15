@@ -650,6 +650,30 @@ export function createApp(
   app.get('/api/vault/resolve', requireAuth, handleResolveWiki);
   app.get('/api/vault/resolve-wiki', requireAuth, handleResolveWiki);
 
+  app.get('/api/vault/folder-templates', requireAuth, (_req, res) => {
+    res.json({ folderTemplates: configService.getFolderTemplates() });
+  });
+
+  app.put('/api/vault/folder-templates', requireAuth, (req, res) => {
+    try {
+      const { folderPath, templatePath } = (req.body || {}) as {
+        folderPath?: string;
+        templatePath?: string | null;
+      };
+      if (!folderPath || typeof folderPath !== 'string' || !folderPath.trim()) {
+        res.status(400).json({ error: 'folderPath is required' });
+        return;
+      }
+      const folderTemplates = configService.setFolderTemplate(
+        folderPath,
+        templatePath === undefined ? null : templatePath
+      );
+      res.json({ ok: true, folderTemplates });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error).message || 'Failed to update folder template' });
+    }
+  });
+
   // Read folder encryption metadata (.zuber-lock.json) directly as raw UTF-8 JSON
   app.get('/api/vault/folder-lock', requireAuth, (req, res) => {
     try {

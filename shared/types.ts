@@ -260,10 +260,26 @@ export interface GitFileVersionResponse {
 // Obsidian Bases (.base / ```base) Data Types
 // ==========================================
 
+export type BaseColumnAlign = 'left' | 'center' | 'right';
+export type BaseColumnBgColor =
+  | 'default'
+  | 'subtle'
+  | 'blue'
+  | 'green'
+  | 'yellow'
+  | 'orange'
+  | 'red'
+  | 'purple';
+
 export interface BasePropertyConfig {
   displayName?: string;
   type?: string;
   width?: number;
+  align?: BaseColumnAlign;
+  bold?: boolean;
+  italic?: boolean;
+  monospace?: boolean;
+  bgColor?: BaseColumnBgColor;
 }
 
 export interface BaseSortRule {

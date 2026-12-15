@@ -24,6 +24,7 @@ export interface ServerConfig {
   email?: EmailConfig;
   ai?: AiConfig;
   logLevel?: LogLevel;
+  folderTemplates?: Record<string, string>;
 }
 
 const DEFAULT_CONFIG_FILE = path.resolve(process.cwd(), 'server-config.json');
@@ -593,6 +594,44 @@ export class ConfigService {
     this.config.logLevel = level;
     this.config.updatedAt = Date.now();
     this.saveConfig();
+  }
+
+  public getFolderTemplates(): Record<string, string> {
+    const raw = this.config.folderTemplates;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return {};
+    }
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      const folderKey = String(k).trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const tplVal = typeof v === 'string' ? v.trim().replace(/\\/g, '/').replace(/^\/+/, '') : '';
+      if (folderKey && tplVal) {
+        clean[folderKey] = tplVal;
+      }
+    }
+    return clean;
+  }
+
+  public setFolderTemplate(folderPath: string, templatePath: string | null): Record<string, string> {
+    const cleanFolder = String(folderPath || '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    if (!cleanFolder) {
+      throw new Error('folderPath is required');
+    }
+    const current = this.getFolderTemplates();
+    if (templatePath === null || !String(templatePath).trim()) {
+      delete current[cleanFolder];
+    } else {
+      const trimmed = String(templatePath).trim();
+      current[cleanFolder] =
+        trimmed === '__none__' ? '__none__' : trimmed.replace(/\\/g, '/').replace(/^\/+/, '');
+    }
+    this.config.folderTemplates = current;
+    this.config.updatedAt = Date.now();
+    this.saveConfig();
+    return { ...current };
   }
 
   public getConfigDir(): string {

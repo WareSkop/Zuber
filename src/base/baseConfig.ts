@@ -31,11 +31,56 @@ export interface BoardColumnSortRule {
   direction: 'asc' | 'desc';
 }
 
+export type BaseColumnAlign = 'left' | 'center' | 'right';
+
+export type BaseColumnBgColor =
+  | 'default'
+  | 'subtle'
+  | 'blue'
+  | 'green'
+  | 'yellow'
+  | 'orange'
+  | 'red'
+  | 'purple';
+
+export const VALID_BASE_COLUMN_ALIGNS: readonly BaseColumnAlign[] = ['left', 'center', 'right'] as const;
+
+export const VALID_BASE_COLUMN_BG_COLORS: readonly BaseColumnBgColor[] = [
+  'default',
+  'subtle',
+  'blue',
+  'green',
+  'yellow',
+  'orange',
+  'red',
+  'purple',
+] as const;
+
+export function normalizeBaseColumnAlign(value: unknown): BaseColumnAlign | undefined {
+  if (typeof value !== 'string') return undefined;
+  const lower = value.trim().toLowerCase() as BaseColumnAlign;
+  return (VALID_BASE_COLUMN_ALIGNS as readonly string[]).includes(lower) ? lower : undefined;
+}
+
+export function normalizeBaseColumnBgColor(value: unknown): BaseColumnBgColor | undefined {
+  if (typeof value !== 'string') return undefined;
+  const lower = value.trim().toLowerCase();
+  if (!lower || lower === 'none' || lower === 'default') return 'default';
+  return (VALID_BASE_COLUMN_BG_COLORS as readonly string[]).includes(lower)
+    ? (lower as BaseColumnBgColor)
+    : undefined;
+}
+
 export interface BasePropertyConfig {
   displayName?: string;
   hidden?: boolean;
   type?: string;
   width?: number;
+  align?: BaseColumnAlign;
+  bold?: boolean;
+  italic?: boolean;
+  monospace?: boolean;
+  bgColor?: BaseColumnBgColor;
   [key: string]: any;
 }
 
@@ -251,8 +296,33 @@ export function parseBaseYaml(rawYaml: string): BaseConfig {
         }))
       : [{ type: 'table', name: 'Table' }];
 
+    let properties: Record<string, BasePropertyConfig> | undefined;
+    if (parsed.properties && typeof parsed.properties === 'object' && !Array.isArray(parsed.properties)) {
+      properties = {};
+      for (const [propKey, rawProp] of Object.entries(parsed.properties)) {
+        if (!rawProp || typeof rawProp !== 'object' || Array.isArray(rawProp)) continue;
+        const p = rawProp as Record<string, any>;
+        const normalizedProp: BasePropertyConfig = { ...p };
+        if (p.align !== undefined) {
+          const normAlign = normalizeBaseColumnAlign(p.align);
+          if (normAlign) normalizedProp.align = normAlign;
+          else delete normalizedProp.align;
+        }
+        if (p.bgColor !== undefined) {
+          const normBg = normalizeBaseColumnBgColor(p.bgColor);
+          if (normBg) normalizedProp.bgColor = normBg;
+          else delete normalizedProp.bgColor;
+        }
+        if (p.bold !== undefined) normalizedProp.bold = Boolean(p.bold);
+        if (p.italic !== undefined) normalizedProp.italic = Boolean(p.italic);
+        if (p.monospace !== undefined) normalizedProp.monospace = Boolean(p.monospace);
+        properties[propKey] = normalizedProp;
+      }
+    }
+
     return {
       ...parsed,
+      ...(properties ? { properties } : {}),
       views,
     };
   } catch (err: any) {
@@ -581,9 +651,19 @@ export function stringifyBaseYaml(config: BaseConfig): string {
         if (pConf.displayName) entry.displayName = pConf.displayName;
         if (pConf.type) entry.type = pConf.type;
         if (pConf.width) entry.width = pConf.width;
+        const normalizedAlign = normalizeBaseColumnAlign(pConf.align);
+        if (normalizedAlign && normalizedAlign !== 'left') entry.align = normalizedAlign;
+        if (pConf.bold === true) entry.bold = true;
+        if (pConf.italic === true) entry.italic = true;
+        if (pConf.monospace === true) entry.monospace = true;
+        const normalizedBg = normalizeBaseColumnBgColor(pConf.bgColor);
+        if (normalizedBg && normalizedBg !== 'default') entry.bgColor = normalizedBg;
         // Preserve any custom property flags
         for (const [k, v] of Object.entries(pConf)) {
-          if (!['displayName', 'type', 'width'].includes(k) && v !== undefined) {
+          if (
+            !['displayName', 'type', 'width', 'align', 'bold', 'italic', 'monospace', 'bgColor'].includes(k) &&
+            v !== undefined
+          ) {
             entry[k] = v;
           }
         }

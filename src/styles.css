@@ -17505,3 +17505,402 @@ dialog.canvas-inline-dialog::backdrop {
     flex-wrap: wrap;
   }
 }
+
+
+/* ========================================================
+ * Base Column Formatting & Clickable Links
+ * ======================================================== */
+
+.base-table th.base-col-align-center,
+.base-table td.base-col-align-center {
+  text-align: center;
+}
+
+.base-table th.base-col-align-right,
+.base-table td.base-col-align-right {
+  text-align: right;
+}
+
+.base-table th.base-col-align-center .base-th-content {
+  justify-content: center;
+}
+
+.base-table th.base-col-align-right .base-th-content {
+  justify-content: flex-end;
+}
+
+.base-table td.base-col-align-center .base-cell-link-wrap,
+.base-table td.base-col-align-center .base-name-link {
+  justify-content: center;
+}
+
+.base-table td.base-col-align-right .base-cell-link-wrap,
+.base-table td.base-col-align-right .base-name-link {
+  justify-content: flex-end;
+}
+
+.base-col-bold {
+  font-weight: 600;
+}
+
+.base-col-italic {
+  font-style: italic;
+}
+
+.base-col-mono {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 0.92em;
+}
+
+/* Theme-safe subtle column background tints (Dark default) */
+.base-table td.base-col-bg-subtle {
+  background: color-mix(in srgb, var(--text-normal) 4%, transparent);
+}
+.base-table th.base-col-bg-subtle {
+  background: color-mix(in srgb, var(--text-normal) 7%, var(--bg-secondary));
+}
+
+.base-table td.base-col-bg-blue {
+  background: color-mix(in srgb, #3b82f6 10%, transparent);
+}
+.base-table th.base-col-bg-blue {
+  background: color-mix(in srgb, #3b82f6 16%, var(--bg-secondary));
+}
+
+.base-table td.base-col-bg-green {
+  background: color-mix(in srgb, #22c55e 10%, transparent);
+}
+.base-table th.base-col-bg-green {
+  background: color-mix(in srgb, #22c55e 16%, var(--bg-secondary));
+}
+
+.base-table td.base-col-bg-yellow {
+  background: color-mix(in srgb, #eab308 11%, transparent);
+}
+.base-table th.base-col-bg-yellow {
+  background: color-mix(in srgb, #eab308 16%, var(--bg-secondary));
+}
+
+.base-table td.base-col-bg-orange {
+  background: color-mix(in srgb, #f97316 11%, transparent);
+}
+.base-table th.base-col-bg-orange {
+  background: color-mix(in srgb, #f97316 16%, var(--bg-secondary));
+}
+
+.base-table td.base-col-bg-red {
+  background: color-mix(in srgb, #ef4444 10%, transparent);
+}
+.base-table th.base-col-bg-red {
+  background: color-mix(in srgb, #ef4444 16%, var(--bg-secondary));
+}
+
+.base-table td.base-col-bg-purple {
+  background: color-mix(in srgb, #a855f7 10%, transparent);
+}
+.base-table th.base-col-bg-purple {
+  background: color-mix(in srgb, #a855f7 16%, var(--bg-secondary));
+}
+
+/* Light theme column tint overrides */
+[data-theme^="light"] .base-table td.base-col-bg-subtle {
+  background: color-mix(in srgb, var(--text-normal) 4%, transparent);
+}
+[data-theme^="light"] .base-table td.base-col-bg-blue {
+  background: color-mix(in srgb, #2563eb 8%, transparent);
+}
+[data-theme^="light"] .base-table td.base-col-bg-green {
+  background: color-mix(in srgb, #16a34a 8%, transparent);
+}
+[data-theme^="light"] .base-table td.base-col-bg-yellow {
+  background: color-mix(in srgb, #ca8a04 10%, transparent);
+}
+[data-theme^="light"] .base-table td.base-col-bg-orange {
+  background: color-mix(in srgb, #ea580c 9%, transparent);
+}
+[data-theme^="light"] .base-table td.base-col-bg-red {
+  background: color-mix(in srgb, #dc2626 8%, transparent);
+}
+[data-theme^="light"] .base-table td.base-col-bg-purple {
+  background: color-mix(in srgb, #9333ea 8%, transparent);
+}
+
+/* Preserve row hover highlight over tinted cells */
+.base-table tr:hover td[class*="base-col-bg-"] {
+  box-shadow: inset 0 0 0 9999px var(--bg-hover);
+}
+
+/* Clickable Cell Links */
+.base-cell-link-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.base-cell-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent-primary, #3b82f6);
+  text-decoration: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.base-cell-link:hover {
+  text-decoration: underline;
+}
+
+.base-cell-link-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.base-cell-link-icon {
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.base-cell-link-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+  flex-shrink: 0;
+}
+
+.base-table td.has-link:hover .base-cell-link-edit-btn,
+.base-cell-link-edit-btn:focus-visible {
+  opacity: 1;
+}
+
+.base-cell-link-edit-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-normal);
+}
+
+/* Column Header Formatting Popover Section */
+.base-col-format-section {
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  margin: 4px 0;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 204px;
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 400;
+}
+
+.base-col-format-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.base-col-format-row-stack {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.base-col-format-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.base-col-format-pills,
+.base-col-format-icon-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg-tertiary);
+  border-radius: 6px;
+  padding: 2px;
+}
+
+.base-col-format-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.base-col-format-pill:hover,
+.base-col-format-icon-btn:hover {
+  color: var(--text-normal);
+}
+
+.base-col-format-pill.active,
+.base-col-format-icon-btn.active {
+  background: var(--bg-primary);
+  color: var(--accent-primary, #3b82f6);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+}
+
+.base-col-format-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.base-col-color-swatches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.base-col-color-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-color);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.1s ease, border-color 0.1s ease;
+}
+
+.base-col-color-swatch:hover {
+  transform: scale(1.12);
+}
+
+.base-col-color-swatch.active {
+  border-color: var(--text-normal);
+  box-shadow: 0 0 0 2px var(--accent-primary, #3b82f6);
+}
+
+.base-col-swatch-default {
+  background: linear-gradient(
+    135deg,
+    var(--bg-primary) 45%,
+    var(--text-muted) 45%,
+    var(--text-muted) 55%,
+    var(--bg-primary) 55%
+  );
+}
+.base-col-swatch-subtle { background: color-mix(in srgb, var(--text-normal) 18%, var(--bg-primary)); }
+.base-col-swatch-blue { background: #3b82f6; }
+.base-col-swatch-green { background: #22c55e; }
+.base-col-swatch-yellow { background: #eab308; }
+.base-col-swatch-orange { background: #f97316; }
+.base-col-swatch-red { background: #ef4444; }
+.base-col-swatch-purple { background: #a855f7; }
+
+
+/* ========================================================
+ * Folder Default Template Modal & Context Indicator
+ * ======================================================== */
+
+.folder-template-context-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 16px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.folder-template-context-path {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-template-quick-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.folder-template-option-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-normal);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.folder-template-option-btn:hover {
+  background: var(--bg-hover);
+}
+
+.folder-template-option-btn.is-active {
+  background: color-mix(in srgb, var(--accent-primary, #3b82f6) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-primary, #3b82f6) 35%, transparent);
+}
+
+.folder-template-option-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.folder-template-option-label {
+  font-weight: 500;
+}
+
+.folder-template-option-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-template-check {
+  color: var(--accent-primary, #3b82f6);
+  flex-shrink: 0;
+}
+
+.template-item.is-active-default {
+  background: color-mix(in srgb, var(--accent-primary, #3b82f6) 10%, transparent);
+}
+
+.tree-context-badge {
+  margin-left: auto;
+  font-size: 9px;
+  color: var(--accent-primary, #3b82f6);
+}

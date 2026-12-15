@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { LayoutTemplate, Search, X, Folder, ArrowRight, FileText } from 'lucide-react';
+import { LayoutTemplate, Search, X, Folder, ArrowRight, FileText, Check, Ban, RotateCcw } from 'lucide-react';
 import { useTranslation } from '../i18n';
+import { FOLDER_TEMPLATE_NONE } from '../utils/folderTemplateUtils';
 
 export interface TemplateItem {
   path: string;
@@ -14,6 +15,11 @@ export interface TemplateSelectModalProps {
   onClose: () => void;
   templates: TemplateItem[];
   onSelectTemplate: (templatePath: string) => void;
+  mode?: 'create' | 'folder-default';
+  folderPath?: string;
+  currentFolderTemplate?: string | null;
+  inheritedTemplate?: { templatePath: string; inheritedFrom: string } | null;
+  onSelectFolderDefault?: (templatePath: string | null) => void;
 }
 
 export const TemplateSelectModal: React.FC<TemplateSelectModalProps> = ({
@@ -21,6 +27,11 @@ export const TemplateSelectModal: React.FC<TemplateSelectModalProps> = ({
   onClose,
   templates,
   onSelectTemplate,
+  mode = 'create',
+  folderPath,
+  currentFolderTemplate = null,
+  inheritedTemplate = null,
+  onSelectFolderDefault,
 }) => {
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
@@ -70,6 +81,16 @@ export const TemplateSelectModal: React.FC<TemplateSelectModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isFolderDefaultMode = mode === 'folder-default';
+
+  const handleChooseTemplate = (templatePath: string) => {
+    if (isFolderDefaultMode && onSelectFolderDefault) {
+      onSelectFolderDefault(templatePath);
+    } else {
+      onSelectTemplate(templatePath);
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -80,13 +101,17 @@ export const TemplateSelectModal: React.FC<TemplateSelectModalProps> = ({
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (filteredTemplates[selectedIndex]) {
-        onSelectTemplate(filteredTemplates[selectedIndex].path);
+        handleChooseTemplate(filteredTemplates[selectedIndex].path);
       }
     } else if (e.key === 'Escape') {
       e.preventDefault();
       onClose();
     }
   };
+
+  const inheritedName = inheritedTemplate
+    ? inheritedTemplate.templatePath.split('/').pop()?.replace(/\.md$/i, '') || inheritedTemplate.templatePath
+    : null;
 
   return (
     <div className="template-modal-overlay" onClick={onClose}>
@@ -99,7 +124,11 @@ export const TemplateSelectModal: React.FC<TemplateSelectModalProps> = ({
         <div className="template-modal-header">
           <div className="template-modal-title">
             <LayoutTemplate size={18} className="template-modal-icon" />
-            <span>{t('templates.title') || 'Vorlage auswählen'}</span>
+            <span>
+              {isFolderDefaultMode
+                ? (t('templates.folderDefaultTitle') || 'Standard-Vorlage für Ordner')
+                : (t('templates.title') || 'Vorlage auswählen')}
+            </span>
           </div>
           <button
             type="button"
@@ -110,6 +139,57 @@ export const TemplateSelectModal: React.FC<TemplateSelectModalProps> = ({
             <X size={16} />
           </button>
         </div>
+
+        {isFolderDefaultMode && folderPath && (
+          <div className="folder-template-context-bar">
+            <Folder size={13} />
+            <span className="folder-template-context-path">{folderPath}/</span>
+          </div>
+        )}
+
+        {/* Folder Default Special Options (Inherit / None) */}
+        {isFolderDefaultMode && onSelectFolderDefault && (
+          <div className="folder-template-quick-options">
+            <button
+              type="button"
+              className={`folder-template-option-btn ${currentFolderTemplate === null ? 'is-active' : ''}`}
+              onClick={() => onSelectFolderDefault(null)}
+            >
+              <RotateCcw size={14} />
+              <div className="folder-template-option-text">
+                <span className="folder-template-option-label">
+                  {inheritedTemplate
+                    ? (t('templates.folderInheritLabel') || 'Von übergeordnetem Ordner erben')
+                    : (t('templates.folderNoDefaultLabel') || 'Keine Standard-Vorlage')}
+                </span>
+                {inheritedTemplate && (
+                  <span className="folder-template-option-sub">
+                    {inheritedTemplate.inheritedFrom}/ → {inheritedName}
+                  </span>
+                )}
+              </div>
+              {currentFolderTemplate === null && <Check size={14} className="folder-template-check" />}
+            </button>
+
+            {inheritedTemplate && (
+              <button
+                type="button"
+                className={`folder-template-option-btn ${currentFolderTemplate === FOLDER_TEMPLATE_NONE ? 'is-active' : ''}`}
+                onClick={() => onSelectFolderDefault(FOLDER_TEMPLATE_NONE)}
+              >
+                <Ban size={14} />
+                <div className="folder-template-option-text">
+                  <span className="folder-template-option-label">
+                    {t('templates.folderExplicitNoneLabel') || 'Keine Vorlage (Vererbung deaktivieren)'}
+                  </span>
+                </div>
+                {currentFolderTemplate === FOLDER_TEMPLATE_NONE && (
+                  <Check size={14} className="folder-template-check" />
+                )}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Search Input Box */}
         <div className="template-modal-search-box">
@@ -141,6 +221,7 @@ export const TemplateSelectModal: React.FC<TemplateSelectModalProps> = ({
           ) : (
             filteredTemplates.map((tpl, idx) => {
               const isSelected = idx === selectedIndex;
+              const isActiveDefault = isFolderDefaultMode && currentFolderTemplate === tpl.path;
               const displayName = tpl.basename || tpl.name.replace(/\.md$/i, '');
               const folder = tpl.path.includes('/')
                 ? tpl.path.slice(0, tpl.path.lastIndexOf('/'))
@@ -149,8 +230,8 @@ export const TemplateSelectModal: React.FC<TemplateSelectModalProps> = ({
               return (
                 <div
                   key={tpl.path}
-                  className={`template-item ${isSelected ? 'is-selected' : ''}`}
-                  onClick={() => onSelectTemplate(tpl.path)}
+                  className={`template-item ${isSelected ? 'is-selected' : ''} ${isActiveDefault ? 'is-active-default' : ''}`}
+                  onClick={() => handleChooseTemplate(tpl.path)}
                   onMouseEnter={() => setSelectedIndex(idx)}
                 >
                   <div className="template-item-left">
@@ -163,7 +244,11 @@ export const TemplateSelectModal: React.FC<TemplateSelectModalProps> = ({
                       </span>
                     </div>
                   </div>
-                  <ArrowRight size={14} className="template-item-arrow" />
+                  {isActiveDefault ? (
+                    <Check size={14} className="folder-template-check" />
+                  ) : (
+                    <ArrowRight size={14} className="template-item-arrow" />
+                  )}
                 </div>
               );
             })

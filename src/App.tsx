@@ -163,6 +163,13 @@ import type { SettingsTab } from './components/SettingsModal';
 import { wrapMatchIndex } from './utils/mobileSearchUtils';
 import { instantiateBoardNoteTemplate } from './utils/noteTemplateUtils';
 import {
+  FOLDER_TEMPLATE_NONE,
+  normalizeFolderTemplateKey,
+  resolveFolderDefaultTemplate,
+  resolveParentInheritedTemplate,
+  sanitizeFolderTemplatesMap,
+} from './utils/folderTemplateUtils';
+import {
   buildPrintPageStyleCss,
   getPdfExportSettings,
   waitForEmbedsToRender,
@@ -304,10 +311,33 @@ export const App: React.FC = () => {
   const [isSendToTargetModalOpen, setIsSendToTargetModalOpen] = useState(false);
   const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
   const [templateParentFolder, setTemplateParentFolder] = useState<string | undefined>(undefined);
+  const [folderTemplates, setFolderTemplates] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem('zuber_folder_templates');
+      return raw ? sanitizeFolderTemplatesMap(JSON.parse(raw)) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [folderTemplateConfigPath, setFolderTemplateConfigPath] = useState<string | null>(null);
   const [isNewBaseModalOpen, setIsNewBaseModalOpen] = useState(false);
   const [newBaseInitialFolder, setNewBaseInitialFolder] = useState<string | undefined>(undefined);
   const [toastNotification, setToastNotification] = useState<string | null>(null);
   const [aiEnabled, setAiEnabled] = useState(false);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    api
+      .getFolderTemplates()
+      .then((res) => {
+        const clean = sanitizeFolderTemplatesMap(res?.folderTemplates);
+        setFolderTemplates(clean);
+        try {
+          localStorage.setItem('zuber_folder_templates', JSON.stringify(clean));
+        } catch {}
+      })
+      .catch(() => {});
+  }, [authenticated]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -747,16 +777,19 @@ export const App: React.FC = () => {
       if (!guardUnlockedTargetFolder(parentFolder)) return;
       const baseName = language === 'de' ? 'Neue Notiz' : 'New Note';
       const defaultName = getUniqueDefaultName(baseName, 'file', parentFolder);
+      const effectiveTemplatePath =
+        templatePath ||
+        (parentFolder ? resolveFolderDefaultTemplate(parentFolder, folderTemplates).templatePath || undefined : undefined);
       setDialog({
         type: 'create-note',
         parentFolder,
         initialValue: defaultName,
         initialProperties,
-        templatePath,
+        templatePath: effectiveTemplatePath,
       });
       setDialogInput(defaultName);
     },
-    [language, getUniqueDefaultName, guardUnlockedTargetFolder]
+    [language, getUniqueDefaultName, guardUnlockedTargetFolder, folderTemplates]
   );
 
   const openCreateCanvasDialog = useCallback(
@@ -1515,6 +1548,54 @@ export const App: React.FC = () => {
     setIsTemplateModalOpen(true);
   }, []);
 
+  const handleSetFolderDefaultTemplate = useCallback(
+    async (folderPath: string, templatePath: string | null) => {
+      const cleanFolder = normalizeFolderTemplateKey(folderPath);
+      setFolderTemplateConfigPath(null);
+      if (!cleanFolder) return;
+
+      // Optimistic update + localStorage cache
+      setFolderTemplates((prev) => {
+        const next = { ...prev };
+        if (templatePath === null) {
+          delete next[cleanFolder];
+        } else {
+          next[cleanFolder] = templatePath;
+        }
+        try {
+          localStorage.setItem('zuber_folder_templates', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      try {
+        const res = await api.setFolderTemplate(cleanFolder, templatePath);
+        if (res?.folderTemplates) {
+          const clean = sanitizeFolderTemplatesMap(res.folderTemplates);
+          setFolderTemplates(clean);
+          try {
+            localStorage.setItem('zuber_folder_templates', JSON.stringify(clean));
+          } catch {}
+        }
+        if (templatePath === null) {
+          showToast(t('templates.folderDefaultClearedToast') || 'Standard-Vorlage für Ordner zurückgesetzt.');
+        } else if (templatePath === FOLDER_TEMPLATE_NONE) {
+          showToast(t('templates.folderDefaultDisabledToast') || 'Vererbung für diesen Ordner deaktiviert.');
+        } else {
+          const tplName = templatePath.split('/').pop()?.replace(/\.md$/i, '') || templatePath;
+          showToast(
+            t('templates.folderDefaultSetToast', { folder: cleanFolder, template: tplName }) ||
+              `Standard-Vorlage „${tplName}“ für ${cleanFolder}/ gespeichert.`
+          );
+        }
+      } catch (err) {
+        console.error('Failed to persist folder default template:', err);
+        showToast(t('templates.folderDefaultSaveError') || 'Standard-Vorlage konnte nicht gespeichert werden.');
+      }
+    },
+    [showToast, t]
+  );
+
   const handleSelectTemplate = useCallback(
     async (templatePath: string) => {
       setIsTemplateModalOpen(false);
@@ -1927,6 +2008,8 @@ export const App: React.FC = () => {
       onToggleSendTarget: handleToggleSendTarget,
       onToggleTemplate: handleToggleTemplate,
       onOpenTemplateSelect: handleOpenTemplateModal,
+      folderTemplates,
+      onConfigureFolderTemplate: (folderPath: string) => setFolderTemplateConfigPath(folderPath),
       onOpenDailyNote: handleOpenDailyNote,
       onTargetFolderChange: setSidebarTargetFolder,
       onExportPdf: (p: string) => void exportNoteAsPdf(p),
@@ -1953,6 +2036,7 @@ export const App: React.FC = () => {
       handleToggleSendTarget,
       handleToggleTemplate,
       handleOpenTemplateModal,
+      folderTemplates,
       handleOpenDailyNote,
       handleActiveNoteDeleted,
       openInResearch,
@@ -2987,7 +3071,11 @@ export const App: React.FC = () => {
               mergedProps = instantiated.properties;
             }
           } catch (tplErr) {
-            console.warn('Failed to load template note for board card, using default:', tplErr);
+            console.warn('Failed to load template note for new note, using default:', tplErr);
+            showToast(
+              t('templates.folderTemplateMissingFallback') ||
+                'Verknüpfte Vorlage nicht gefunden – leere Notiz erstellt.'
+            );
             for (const p of initialProperties) {
               const idx = mergedProps.findIndex(
                 (ep) => ep.key.toLowerCase() === p.key.toLowerCase()
@@ -5190,6 +5278,31 @@ export const App: React.FC = () => {
         onClose={() => setIsTemplateModalOpen(false)}
         templates={templateNotes}
         onSelectTemplate={handleSelectTemplate}
+      />
+
+      {/* Folder Default Template Modal */}
+      <TemplateSelectModal
+        isOpen={Boolean(folderTemplateConfigPath)}
+        onClose={() => setFolderTemplateConfigPath(null)}
+        templates={templateNotes}
+        onSelectTemplate={() => {}}
+        mode="folder-default"
+        folderPath={folderTemplateConfigPath || undefined}
+        currentFolderTemplate={
+          folderTemplateConfigPath
+            ? (folderTemplates[normalizeFolderTemplateKey(folderTemplateConfigPath)] ?? null)
+            : null
+        }
+        inheritedTemplate={
+          folderTemplateConfigPath
+            ? resolveParentInheritedTemplate(folderTemplateConfigPath, folderTemplates)
+            : null
+        }
+        onSelectFolderDefault={(tplPath) => {
+          if (folderTemplateConfigPath) {
+            void handleSetFolderDefaultTemplate(folderTemplateConfigPath, tplPath);
+          }
+        }}
       />
 
       {/* New Base Creation Wizard Modal */}

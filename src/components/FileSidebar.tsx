@@ -138,6 +138,8 @@ interface FileSidebarProps {
   onToggleSendTarget?: (path: string, currentStatus: boolean) => Promise<void>;
   onToggleTemplate?: (path: string, currentStatus: boolean) => Promise<void>;
   onOpenTemplateSelect?: (parentFolder?: string) => void;
+  folderTemplates?: Record<string, string>;
+  onConfigureFolderTemplate?: (folderPath: string) => void;
   onOpenDailyNote?: () => void;
   onLeftResizeStart?: (e: React.MouseEvent) => void;
   isResizingLeft?: boolean;
@@ -175,6 +177,8 @@ const FileSidebarImpl: React.FC<FileSidebarProps> = ({
   onToggleSendTarget,
   onToggleTemplate,
   onOpenTemplateSelect,
+  folderTemplates,
+  onConfigureFolderTemplate,
   onOpenDailyNote,
   onLeftResizeStart,
   isResizingLeft = false,
@@ -2178,6 +2182,27 @@ const FileSidebarImpl: React.FC<FileSidebarProps> = ({
                       >
                         <LayoutTemplate size={15} />
                         <span>{t('sidebar.newFromTemplate')}</span>
+                      </button>
+                    )}
+                    {onConfigureFolderTemplate && (
+                      <button
+                        type="button"
+                        className="tree-context-item"
+                        onClick={() => {
+                          const path = contextMenu.node!.path;
+                          onConfigureFolderTemplate(path);
+                          setContextMenu(null);
+                        }}
+                      >
+                        <LayoutTemplate size={15} />
+                        <span>
+                          {t('sidebar.folderDefaultTemplate') || 'Standard-Vorlage festlegen…'}
+                        </span>
+                        {folderTemplates && folderTemplates[contextMenu.node!.path] && (
+                          <span className="tree-context-badge" title={folderTemplates[contextMenu.node!.path]}>
+                            ●
+                          </span>
+                        )}
                       </button>
                     )}
                     {onCreateCanvas && (

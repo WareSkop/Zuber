@@ -1,8 +1,9 @@
 import React from 'react';
-import { FileText, Folder } from 'lucide-react';
+import { ExternalLink, FileText, Folder } from 'lucide-react';
 import type { BaseQueryResult, BaseRecord } from '../../base/baseEngine';
 import { getPropertyValue, formatDateTime } from '../../base/baseEngine';
 import type { BaseViewConfig } from '../../base/baseConfig';
+import { resolveCellLink } from '../../base/baseCellFormat';
 
 export interface BaseCardsViewProps {
   queryResult: BaseQueryResult;
@@ -105,10 +106,31 @@ export const BaseCardsView: React.FC<BaseCardsViewProps> = ({
                           displayVal = String(val);
                         }
 
+                        const propConf = queryResult?.definition?.properties?.[col];
+                        const resolvedLink = !Array.isArray(val) ? resolveCellLink(val, propConf?.type) : null;
+
                         return (
                           <div key={col} className="base-card-prop-row" data-prop-key={col}>
                             <span className="base-prop-key">{dName}:</span>
-                            <span className="base-prop-val">{displayVal}</span>
+                            {resolvedLink ? (
+                              <a
+                                href={resolvedLink.href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="base-prop-val base-cell-link"
+                                title={resolvedLink.href}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <span className="base-cell-link-label">{resolvedLink.label}</span>
+                                <ExternalLink size={11} className="base-cell-link-icon" />
+                              </a>
+                            ) : (
+                              <span
+                                className={`base-prop-val ${propConf?.bold ? 'base-col-bold' : ''} ${propConf?.italic ? 'base-col-italic' : ''} ${propConf?.monospace ? 'base-col-mono' : ''}`.trim()}
+                              >
+                                {displayVal}
+                              </span>
+                            )}
                           </div>
                         );
                       })}
