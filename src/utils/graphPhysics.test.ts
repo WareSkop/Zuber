@@ -535,4 +535,70 @@ describe('Component Circle Packing, Sub-Community Separation & Transitive Subgra
     expect(Array.from(sub.edgeIndices).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
     expect(sub.edgeIndices.has(5)).toBe(false);
   });
+
+  it('Test 5 (Drag Back to Center & Stable Orphan Ring): dragging a node out and back to center does not ratchet islands or expand the orphan ring', () => {
+    const { nodes: clusterNodes, edges } = buildFourDisconnectedComponents();
+    const orphans = Array.from({ length: 12 }, (_, i) => makePhysicsNode(`orphan_${i}`, 0, 0, 0));
+    const nodes = [...clusterNodes, ...orphans];
+
+    const res = runIslandWarmupLayout(nodes, edges, {
+      centerStrength: 0.018,
+      repelStrength: 2400,
+      linkDistance: 100,
+      maxTicks: 150,
+      maxTimeMs: 300,
+    });
+
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const initialOrphanAvgR =
+      orphans.reduce((s, n) => s + Math.hypot(n.x, n.y), 0) / orphans.length;
+
+    // Pick a node from an outer island, drag it far out to (900, 0) for 15 ticks
+    const targetIsland = res.islands[res.islands.length - 1];
+    const draggedNode = nodeMap.get(targetIsland.nodeIds[0])!;
+    draggedNode.pinned = true;
+    draggedNode.x = 900;
+    draggedNode.y = 0;
+
+    for (let t = 0; t < 15; t++) {
+      stepPhysics(nodes, edges, 0.35, {
+        centerStrength: 0.018,
+        repelStrength: 2400,
+        linkDistance: 100,
+        islands: res.islands,
+      }, nodeMap);
+    }
+
+    const distAfterDragOut = Math.hypot(targetIsland.homeX, targetIsland.homeY);
+
+    // Now drag the node back toward (0, 0) for 25 ticks
+    draggedNode.x = 0;
+    draggedNode.y = 0;
+    for (let t = 0; t < 25; t++) {
+      stepPhysics(nodes, edges, 0.35, {
+        centerStrength: 0.018,
+        repelStrength: 2400,
+        linkDistance: 100,
+        islands: res.islands,
+      }, nodeMap);
+    }
+    draggedNode.pinned = false;
+
+    const distAfterDragBack = Math.hypot(targetIsland.homeX, targetIsland.homeY);
+    expect(distAfterDragBack).toBeLessThan(distAfterDragOut);
+
+    // Settle 30 more ticks and verify orphan ring did not balloon endlessly
+    for (let t = 0; t < 30; t++) {
+      stepPhysics(nodes, edges, 0.25, {
+        centerStrength: 0.018,
+        repelStrength: 2400,
+        linkDistance: 100,
+        islands: res.islands,
+      }, nodeMap);
+    }
+
+    const finalOrphanAvgR =
+      orphans.reduce((s, n) => s + Math.hypot(n.x, n.y), 0) / orphans.length;
+    expect(finalOrphanAvgR).toBeLessThan(initialOrphanAvgR * 1.5);
+  });
 });

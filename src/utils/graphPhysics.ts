@@ -59,7 +59,7 @@ export interface SubgraphResult {
 }
 
 export const ALPHA_MIN = 0.005;
-export const DEFAULT_ISLAND_GAP = 90;
+export const DEFAULT_ISLAND_GAP = 42;
 
 /** Harmonious, high-contrast palette readable on both dark and light themes. */
 export const CLUSTER_PALETTE = [
@@ -1048,35 +1048,78 @@ export function getTopLevelFolder(node: Pick<GraphNode, 'folder' | 'path' | 'typ
 function enforceIslandSeparation(
   islands: ComponentIsland[],
   nodeMap: Map<string, PhysicsNode>,
-  islandGap: number
+  islandGap: number,
+  centerStrength: number,
+  alpha: number
 ): void {
+  if (islands.length === 0) return;
+
+  // 1. Gently relax island homeCenters inward toward (0, 0) so clusters can compact closer
+  //    and never ratchet permanently outward. If a node in an island is currently dragged
+  //    (pinned), nudge its island's homeCenter smoothly toward the dragged node so the user
+  //    can freely reposition clusters back into the center.
+  for (const isl of islands) {
+    let pinnedNode: PhysicsNode | null = null;
+    for (const id of isl.nodeIds) {
+      const n = nodeMap.get(id);
+      if (n?.pinned) {
+        pinnedNode = n;
+        break;
+      }
+    }
+
+    if (pinnedNode) {
+      isl.homeX += (pinnedNode.x - isl.homeX) * 0.12;
+      isl.homeY += (pinnedNode.y - isl.homeY) * 0.12;
+    } else if (centerStrength > 0) {
+      const pull = Math.min(0.06, centerStrength * 0.85 * alpha);
+      isl.homeX -= isl.homeX * pull;
+      isl.homeY -= isl.homeY * pull;
+    }
+
+    for (const id of isl.nodeIds) {
+      const n = nodeMap.get(id);
+      if (!n) continue;
+      n.homeX = isl.homeX;
+      n.homeY = isl.homeY;
+    }
+  }
+
   if (islands.length < 2) return;
 
-  // Measure current live centroids and radii for each island
+  // 2. Measure live centroids and bounded radii (ignoring pinned/dragged outlier nodes so
+  //    stretching a single node never inflates the island's bounding circle!)
   const live = islands.map((isl) => {
     let sx = 0;
     let sy = 0;
     let count = 0;
+    let hasPinned = false;
     for (const id of isl.nodeIds) {
       const n = nodeMap.get(id);
       if (!n) continue;
+      if (n.pinned) {
+        hasPinned = true;
+        continue;
+      }
       sx += n.x;
       sy += n.y;
       count++;
     }
     const cx = count > 0 ? sx / count : isl.homeX;
     const cy = count > 0 ? sy / count : isl.homeY;
-    let maxR = isl.radius;
+    let measuredR = 0;
     for (const id of isl.nodeIds) {
       const n = nodeMap.get(id);
-      if (!n) continue;
-      const dist = Math.hypot(n.x - cx, n.y - cy) + getNodePhysicsRadius(n) + 12;
-      if (dist > maxR) maxR = dist;
+      if (!n || n.pinned) continue;
+      const dist = Math.hypot(n.x - cx, n.y - cy) + getNodePhysicsRadius(n) + 8;
+      if (dist > measuredR) measuredR = dist;
     }
-    return { isl, cx, cy, r: maxR };
+    // Bound live radius so a single stretched link cannot blow up the whole island
+    const r = Math.min(Math.max(isl.radius, measuredR), isl.radius * 1.25);
+    return { isl, cx, cy, r, hasPinned };
   });
 
-  const minGap = islandGap * 0.6;
+  const minGap = islandGap * 0.5;
   for (let i = 0; i < live.length; i++) {
     for (let j = i + 1; j < live.length; j++) {
       const a = live[i];
@@ -1095,18 +1138,27 @@ function enforceIslandSeparation(
       }
 
       const dist = Math.sqrt(distSq);
-      const push = (minDist - dist) * 0.5;
-      const px = (dx / dist) * push;
-      const py = (dy / dist) * push;
+      const overlap = minDist - dist;
+      const nx = dx / dist;
+      const ny = dy / dist;
 
-      a.isl.homeX -= px;
-      a.isl.homeY -= py;
-      b.isl.homeX += px;
-      b.isl.homeY += py;
-      a.cx -= px;
-      a.cy -= py;
-      b.cx += px;
-      b.cy += py;
+      // If one island is being dragged by the user, let the other island yield out of its way
+      const weightA = a.hasPinned && !b.hasPinned ? 0.05 : !a.hasPinned && b.hasPinned ? 0.95 : 0.5;
+      const weightB = 1 - weightA;
+
+      const pushAx = nx * overlap * weightA;
+      const pushAy = ny * overlap * weightA;
+      const pushBx = nx * overlap * weightB;
+      const pushBy = ny * overlap * weightB;
+
+      a.isl.homeX -= pushAx;
+      a.isl.homeY -= pushAy;
+      b.isl.homeX += pushBx;
+      b.isl.homeY += pushBy;
+      a.cx -= pushAx;
+      a.cy -= pushAy;
+      b.cx += pushBx;
+      b.cy += pushBy;
 
       for (const id of a.isl.nodeIds) {
         const n = nodeMap.get(id);
@@ -1114,8 +1166,8 @@ function enforceIslandSeparation(
         n.homeX = a.isl.homeX;
         n.homeY = a.isl.homeY;
         if (!n.pinned) {
-          n.x -= px;
-          n.y -= py;
+          n.x -= pushAx;
+          n.y -= pushAy;
         }
       }
       for (const id of b.isl.nodeIds) {
@@ -1124,8 +1176,8 @@ function enforceIslandSeparation(
         n.homeX = b.isl.homeX;
         n.homeY = b.isl.homeY;
         if (!n.pinned) {
-          n.x += px;
-          n.y += py;
+          n.x += pushBx;
+          n.y += pushBy;
         }
       }
     }
@@ -1157,20 +1209,34 @@ export function stepPhysics(
   const islandGap = computeScaledIslandGap(repelStrength, options.islandGap);
   const map = nodeMap ?? new Map(nodes.map((n) => [n.id, n]));
 
-  // 8.1 Compute connected extent for the orphan outer ring
-  let connectedMaxR = 0;
+  // 8.1 Compute connected extent for the orphan outer ring (using island extents or
+  //     unpinned 92nd-percentile radius so dragging a single node never inflates the ring!)
+  let connectedExtent = 0;
   let connectedCount = 0;
-  for (const n of nodes) {
-    if ((n.degree || 0) > 0) {
-      connectedCount++;
-      const r = Math.hypot(n.x, n.y);
-      if (r > connectedMaxR) connectedMaxR = r;
+  if (islands && islands.length > 0 && !localMode) {
+    connectedCount = islands.length;
+    for (const isl of islands) {
+      const ext = Math.hypot(isl.homeX, isl.homeY) + isl.radius;
+      if (ext > connectedExtent) connectedExtent = ext;
+    }
+  } else {
+    const radii: number[] = [];
+    for (const n of nodes) {
+      if ((n.degree || 0) > 0 && !n.pinned) {
+        radii.push(Math.hypot(n.x, n.y));
+      }
+    }
+    connectedCount = radii.length;
+    if (radii.length > 0) {
+      radii.sort((a, b) => a - b);
+      const p92 = radii[Math.min(radii.length - 1, Math.floor(radii.length * 0.92))];
+      connectedExtent = p92;
     }
   }
   const orphanRingRadius =
     connectedCount > 0
-      ? Math.max(180, connectedMaxR + 140)
-      : Math.max(140, Math.sqrt(nodes.length) * 28);
+      ? Math.max(160, connectedExtent + 75)
+      : Math.max(140, Math.sqrt(nodes.length) * 26);
 
   // 8.2 Home-Center gravity for island nodes (NEVER crush islands back to (0, 0)!)
   //     and radial outer ring force for orphans
@@ -1311,9 +1377,9 @@ export function stepPhysics(
   }
 
   // 8.7 Hard node-node collision resolution & island bounding-circle separation
-  resolveHardNodeCollisions(nodes, 20);
-  if (islands && islands.length > 1 && !localMode) {
-    enforceIslandSeparation(islands, map, islandGap);
+  resolveHardNodeCollisions(nodes, 16);
+  if (islands && islands.length > 0 && !localMode) {
+    enforceIslandSeparation(islands, map, islandGap, centerStrength, alpha);
   }
 }
 
@@ -1503,7 +1569,7 @@ export function runIslandWarmupLayout(
       if (d > maxDist) maxDist = d;
     }
 
-    const componentRadius = maxDist + 25;
+    const componentRadius = maxDist + 14;
     rawIslands.push({ compNodes, nodeIds: compIds, radius: componentRadius });
   }
 
@@ -1539,9 +1605,9 @@ export function runIslandWarmupLayout(
     });
   }
 
-  // Step 5: Arrange orphan nodes calmly in an outer ring / spiral beyond maxIslandExtent + 140
+  // Step 5: Arrange orphan nodes calmly in an outer ring / spiral beyond maxIslandExtent + 75
   if (orphanNodes.length > 0) {
-    const baseOrphanR = Math.max(180, maxIslandExtent + 140);
+    const baseOrphanR = Math.max(160, maxIslandExtent + 75);
     const spacing = 36;
     let placedOrphans = 0;
     let ringIdx = 0;

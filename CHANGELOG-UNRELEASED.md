@@ -6,4 +6,7 @@
 
 ### Improved
 - **Knowledge Graph Visual Clarity & Startup Layout:** Added synchronous headless warmup pre-layout (up to 150 ticks / 250 ms) before the first frame, simulated annealing down to `alphaMin = 0.005` (0 % idle CPU), and length-based dimming for long cross-cluster edges.
-- **Collision-Free Island Packing, Sub-Community Separation & Label Culling:** Upgraded Knowledge Graph layout to isolated per-component warmup with 18-iteration Label Propagation sub-community separation (sector pre-placement, community-weighted springs, centroid repulsion, and hard node collision resolution), collision-free circle packing (`islandGap = 90`) with stable per-island `homeCenter` live physics, and prioritized `measureText` label collision culling with 28-character truncation.
+- **Collision-Free Island Packing, Sub-Community Separation & Label Culling:** Upgraded Knowledge Graph layout to isolated per-component warmup with 18-iteration Label Propagation sub-community separation (sector pre-placement, community-weighted springs, centroid repulsion, and hard node collision resolution), collision-free circle packing (`islandGap = 42`) with stable per-island `homeCenter` live physics, and prioritized `measureText` label collision culling with 28-character truncation.
+
+### Fixed
+- **Knowledge Graph Drag-Ratchet & Orphan Ring Expansion:** Fixed an issue where dragging a node inflated its island's live bounding radius and permanently pushed the island outward while endlessly expanding the orphan ring. Dragged nodes are now excluded from island radius inflation, islands smoothly follow dragged nodes back toward the center while yielding cleanly, and cluster/orphan spacing is more compact.
