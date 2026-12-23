@@ -3155,6 +3155,50 @@ a.external-link:hover {
   color: var(--accent-color, #d4af37);
 }
 
+.graph-segmented-control {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+}
+
+.graph-toolbar-segmented {
+  margin-left: 2px;
+}
+
+.graph-segment-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.graph-segment-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.graph-segment-btn.active {
+  background: var(--bg-secondary);
+  color: var(--accent-color, #d4af37);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
 .graph-controls-popover {
   position: absolute;
   top: 50px;

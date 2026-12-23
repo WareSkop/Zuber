@@ -569,7 +569,12 @@
     "centerForce": "Center force",
     "linkDistance": "Link distance",
     "legendCurrent": "Active",
-    "legendOpen": "Unresolved"
+    "legendOpen": "Unresolved",
+    "modeLinks": "Wiki-Links only",
+    "modeBoth": "Both",
+    "modeTags": "Tags only",
+    "groupByFolder": "Group by folder",
+    "autoColorClusters": "Auto-color clusters"
   },
   "canvas": {
     "title": "Canvas & Diagrams",

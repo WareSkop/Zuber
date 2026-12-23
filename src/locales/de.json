@@ -569,7 +569,12 @@
     "centerForce": "Zentripetalkraft",
     "linkDistance": "Link-Abstand",
     "legendCurrent": "Aktuell",
-    "legendOpen": "Offen"
+    "legendOpen": "Offen",
+    "modeLinks": "Nur Wiki-Links",
+    "modeBoth": "Beide",
+    "modeTags": "Nur Tags",
+    "groupByFolder": "Nach Ordner gruppieren",
+    "autoColorClusters": "Cluster automatisch färben"
   },
   "canvas": {
     "title": "Canvas & Diagramme",

@@ -207,39 +207,34 @@ Wie vom Benutzer gewünscht, wird YAML-Frontmatter niemals als roher YAML-Quellt
 
 ---
 
-## 4. Interaktive Graph-Ansicht ([`src/components/GraphView.tsx`](../src/components/GraphView.tsx))
+## 4. Interaktive Graph-Ansicht ([`src/components/GraphView.tsx`](../src/components/GraphView.tsx) & [`src/utils/graphPhysics.ts`](../src/utils/graphPhysics.ts))
 
-Die Graph-Ansicht nutzt ein performantes HTML5 `<canvas>` mit screen-space Rendering und eigener $O(N)$ Kräftesimulation, optimiert für große Vaults mit 1.800+ Notizen:
+Die Graph-Ansicht nutzt ein performantes HTML5 `<canvas>` mit screen-space Rendering und einer ausgelagerten $O(N \log N)$ Barnes-Hut-Cluster-Physik (`src/utils/graphPhysics.ts`), optimiert für große Vaults mit 1.000+ Notizen:
 
-- **Semantischer Zoom & Screen-Space Rendering (kein globales `ctx.scale`):**
-  - Der Zoom-Faktor `scale` (`0.08` bis `6.0`) skaliert primär den räumlichen Abstand zwischen den Knoten (`(node.x - viewCenterX) * scale + canvasWidth / 2 + panX`), wodurch Knoten beim Hineinzoomen auseinanderdriften.
-  - **Logarithmischer Knoten-Radius:**
-    `baseRadius = 2.8 + Math.log(1 + degree) * 1.6;`
-    `drawRadius = Math.min(14, Math.max(2.0, baseRadius * Math.pow(scale, 0.35) * nodeSizeMultiplier));`
-    Knoten bleiben auf allen Zoomstufen elegante, scharfe Datenpunkte statt riesiger Bälle.
-  - **Dezente Standardfarben & Hover-Spotlight:**
-    - Normale Notizen: Dezent grau/slate (`#9ca3af`)
-    - Aktive Notiz: Goldener Theme-Akzent (`#d4af37`) mit sanftem Scheinring
-    - Nicht-erstellte Notizen (`type === 'unresolved'`): Gedimmtes Grau (Opacity 0.45)
-    - Kanten (Links): Sehr fein (`lineWidth: 0.8`) mit reduzierter Deckkraft
-    - **Spotlight:** Beim Hovern oder Antippen werden der Zielknoten, alle direkten Nachbarn und die Verbindungskanten voll hervorgehoben (`opacity: 1.0`), während der restliche Graph sanft auf `opacity: 0.15` gedimmt wird.
-- **Intelligente Anti-Kollisions-Labels (Level-of-Detail):**
-  - Feste Bildschirm-Schriftgröße: `11.5px` (skaliert nicht künstlich auf 40px hoch).
-  - Zoom-Schwelle `textFadeThreshold` (Standard `0.55`): Im Weitwinkel werden reguläre Labels ausgeblendet; nur spotlightete Knoten und zentrale Hubs (`degree >= 12`) bleiben sichtbar.
-  - **2D-Bounding-Box-Kollisionsprüfung:** Knoten werden vor dem Rendern nach Wichtigkeit sortiert (Spotlight $\rightarrow$ Aktive Notiz $\rightarrow$ `degree` absteigend). Überlappende Labels werden automatisch übersprungen – der Graph bleibt garantiert lesbar und aufgeräumt.
-- **Obsidian-artige Cluster-Physik & Vogel-Spirale:**
-  - **Initiales Layout:** Gleichmäßige Vogel-Spirale (Golden-Angle Sunflower-Verteilung $\approx 137.5^\circ$) um das Zentrum.
-  - **Spatial Hashing für Coulomb-Abstoßung:** Der Raum wird in ein Grid (Zellgröße `180px`) unterteilt. Jeder Knoten berechnet die Abstoßung nur gegen seine 9 Nachbarzellen $\rightarrow$ Skalierung in $O(N)$ statt $O(N^2)$ für flüssige 60 FPS auch bei 1.800+ Notizen.
-  - **Degree-gewichtete Federkräfte:** Blatt-Knoten (`degree === 1`) werden nah an ihren Themen-Hub gezogen (`targetDist = linkDist * 0.55`), während Kanten zwischen zwei großen Hubs (`degree > 5`) mehr Abstand halten (`targetDist = linkDist * 1.8`), um klare, sternförmige Cluster zu bilden.
-- **Einklappbares Einstellungs-Panel (`zuber_graph_settings` in `localStorage`):**
-  - **Filter:** Volltext- und Prefix-Filter (`path:Ordner`, `#tag`), Toggles für Orphans (verwaiste Knoten), Tags und ungelöste Links.
-  - **Farb-Gruppen:** Benutzerdefinierte Farb-Regeln (`{ id, query, color }`) nach Pfad, Tag oder Titel mit Farbwähler.
+- **3-Wege-Verbindungsmodus (`GraphLinkMode = 'links' | 'both' | 'tags'`):**
+  - Kompakter, Theme-kompatibler 3-Wege-Umschalter (Segmented Control) in Toolbar und Einstellungs-Panel:
+    - **Nur Wiki-Links (`'links'`):** Zeigt ausschließlich Notizen und `[[Wiki-Link]]`-Kanten (keine `#Tag`-Knoten).
+    - **Beide (`'both'`):** Zeigt Notizen, `#Tag`-Knoten, Wiki-Links und Notiz-zu-Tag-Kanten.
+    - **Nur Tags (`'tags'`):** Blendet Wiki-Links komplett aus und zeigt ausschließlich Notizen, `#Tag`-Knoten und Notiz-zu-Tag-Kanten.
+  - **Dynamische Degree- & Orphan-Berechnung:** Der Knotengrad (`degree`) wird für den gewählten Modus strikt anhand der aktiven Kanten neu berechnet. Im Modus `'tags'` gelten Notizen ohne `#tag` automatisch als verwaist (`degree === 0`).
+  - **Negativ-Filter für Sammel-/Meta-Tags:** Im Such-/Filterfeld lassen sich allgemeine Status-Tags per Negation (`-#todo`, `-tag:#inbox`) ausblenden, sodass sie thematisch getrennte Cluster nicht zusammenziehen.
+- **Barnes-Hut-Quadtree-Physik, Orphan-Außenring & Headless Warmup (`src/utils/graphPhysics.ts`):**
+  - **Barnes-Hut-Quadtree ($\theta = 0.75$):** Berechnet globale Fern-Abstoßung in $O(N \log N)$ inkl. `minDistSq`-Kappung gegen numerische Instabilitäten bei deckungsgleichen Koordinaten. Getrennte Themen-Cluster stoßen sich auch über weite Distanzen sauber voneinander ab.
+  - **Adaptive Hub-Dämpfung:** Federkräfte entlang von Kanten werden über `baseStrength / Math.sqrt(Math.min(degA, degB))` gewichtet, sodass kleine Cluster eng zusammenbleiben, während große Hubs/Tags den Graphen nicht auf einen Punkt kollabieren lassen.
+  - **Orphan-Außenring:** Knoten mit `degree === 0` erhalten eine sanfte radiale Kraft auf einen äußeren Ring außerhalb der vernetzten Themen-Cluster, sodass die Mitte frei und übersichtlich bleibt.
+  - **Optionale Ordner-Gravitation (`groupByFolder`):** Zieht bei Aktivierung Notizen desselben Top-Level-Ordners sanft in Richtung ihres gemeinsamen Schwerpunkts.
+  - **Simulated Annealing & Unsichtbares Warmup:** Beim Initialisieren sowie bei Modus-/Filterwechseln werden bis zu `150` Ticks (gedeckelt auf max. `250 ms`) synchron vor dem ersten Frame berechnet. Die Simulation kühlt bis `alphaMin = 0.005` ab (0 % CPU im Leerlauf) und heizt bei Node-Drag sanft wieder auf (`alpha >= 0.3`).
+- **Visuelle Entwirrung, Cluster-Farben & Semantischer Zoom:**
+  - **Längenabhängige Kanten-Transparenz:** Kurze Kanten innerhalb eines Clusters bleiben klar sichtbar, während lange Querverbindungen quer über den Graphen auf `alpha ~ 0.08` abgedimmt werden (bei Hover/Selektion eines Endknotens volle Hervorhebung).
+  - **Automatische Cluster-Farben (`autoColorClusters`, Standard: `true`):** Färbt zusammenhängende Komponenten (mit deterministischer Label-Propagation für große Komponenten bzw. Haupt-Tag-Zuordnung im `'tags'`-Modus) aus einer für helle und dunkle Themes optimierten Palette. Manuelle Farb-Gruppen (`matchNodeGroup`) behalten stets Vorrang.
+  - **Markante `#Tag`-Knoten:** `#Tag`-Knoten werden als akzentuierte Rauten mit Außenring und `#`-Label gerendert.
+  - **Semantischer Zoom & Anti-Kollisions-Labels:** Logarithmischer Knoten-Radius, Spotlight-Hervorhebung, feste Bildschirm-Schriftgröße (`11.5px`) und 2D-Bounding-Box-Kollisionsprüfung für überlappungsfreie Beschriftungen.
+- **Einklappbares Einstellungs-Panel (`zuber_graph_settings` in `localStorage`, inkl. Migration von `showTags`):**
+  - **Filter:** Volltext-, Pfad-, Tag- und Negativ-Filter (`path:Ordner`, `#tag`, `-#todo`, `-tag:#inbox`), 3-Wege-Modus, Toggles für Orphans, ungelöste Links, Ordner-Gravitation und automatische Cluster-Farben.
+  - **Farb-Gruppen:** Benutzerdefinierte Farb-Regeln (`{ id, query, color }`) mit Vorrang vor Auto-Farben.
   - **Anzeige & Kräfte:** Schieberegler für Knotengröße, Textschwelle, Zentripetalkraft, Abstoßung und Link-Abstand.
 - **Touch-Steuerung (Smartphones & Touchscreens):**
-  - `touch-action: none` auf dem Canvas.
-  - 1-Finger-Pan & Knoten-Drag.
-  - 1-Finger-Tap: Selektiert Knoten, aktiviert Spotlight und zeigt schwebende Schnellzugriffs-Pille („Notiz öffnen ↗“).
-  - 2-Finger-Pinch-to-Zoom: Stufenloser Zoom um den Mittelpunkt zwischen beiden Fingern.
+  - `touch-action: none` auf dem Canvas, 1-Finger-Pan & Knoten-Drag, 1-Finger-Tap mit Schnellzugriffs-Pille („Notiz öffnen ↗“) sowie 2-Finger-Pinch-to-Zoom.
 
 ---
 

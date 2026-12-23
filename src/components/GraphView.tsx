@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import {
   Compass,
-  Filter,
   Hash,
+  Link2,
   Maximize2,
   RotateCcw,
   Search,
@@ -13,12 +13,21 @@ import {
   Trash2,
   ExternalLink,
   X,
-  FileQuestion,
-  CircleDot,
-  Radio,
 } from 'lucide-react';
 import type { GraphData, GraphNode } from '../../shared/types';
 import { useTranslation } from '../i18n';
+import {
+  ALPHA_MIN,
+  computeClusterColors,
+  filterGraphData,
+  initializeNodePositions,
+  runWarmupLayout,
+  stepPhysics,
+  type GraphLinkMode,
+  type PhysicsNode,
+} from '../utils/graphPhysics';
+
+export type { GraphLinkMode };
 
 export interface GraphGroup {
   id: string;
@@ -28,9 +37,11 @@ export interface GraphGroup {
 
 export interface GraphSettings {
   filterQuery: string;
-  showTags: boolean;
+  linkMode: GraphLinkMode;
   showUnresolved: boolean;
   showOrphans: boolean;
+  groupByFolder: boolean;
+  autoColorClusters: boolean;
   groups: GraphGroup[];
   nodeSizeMultiplier: number;
   textFadeThreshold: number;
@@ -41,9 +52,11 @@ export interface GraphSettings {
 
 const DEFAULT_GRAPH_SETTINGS: GraphSettings = {
   filterQuery: '',
-  showTags: false,
+  linkMode: 'links',
   showUnresolved: false,
   showOrphans: true,
+  groupByFolder: false,
+  autoColorClusters: true,
   groups: [
     { id: '1', query: 'path:attachments', color: '#f59e0b' },
   ],
@@ -51,10 +64,14 @@ const DEFAULT_GRAPH_SETTINGS: GraphSettings = {
   textFadeThreshold: 0.55,
   centerStrength: 0.018,
   repelStrength: 2400,
-  linkDistance: 110,
+  linkDistance: 100,
 };
 
 const STORAGE_KEY = 'zuber_graph_settings';
+
+function isValidLinkMode(val: unknown): val is GraphLinkMode {
+  return val === 'links' || val === 'both' || val === 'tags';
+}
 
 function loadGraphSettings(): GraphSettings {
   try {
@@ -63,13 +80,25 @@ function loadGraphSettings(): GraphSettings {
       localStorage.getItem('knowmesh_graph_settings') ||
       localStorage.getItem('basalt_graph_settings');
     if (raw) {
-      const parsed = JSON.parse(raw);
-      return { ...DEFAULT_GRAPH_SETTINGS, ...parsed };
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      // Migrate legacy boolean showTags -> 3-way linkMode
+      const migratedLinkMode: GraphLinkMode = isValidLinkMode(parsed.linkMode)
+        ? parsed.linkMode
+        : parsed.showTags === true
+          ? 'both'
+          : 'links';
+      const merged: GraphSettings = {
+        ...DEFAULT_GRAPH_SETTINGS,
+        ...(parsed as Partial<GraphSettings>),
+        linkMode: migratedLinkMode,
+      };
+      delete (merged as unknown as Record<string, unknown>).showTags;
+      return merged;
     }
   } catch {
     // Ignore error
   }
-  return DEFAULT_GRAPH_SETTINGS;
+  return { ...DEFAULT_GRAPH_SETTINGS };
 }
 
 function saveGraphSettings(settings: GraphSettings) {
@@ -122,16 +151,7 @@ interface GraphViewProps {
   onSelectTag?: (tag: string) => void;
 }
 
-interface SimNode extends GraphNode {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  pinned?: boolean;
-  screenX?: number;
-  screenY?: number;
-  drawRadius?: number;
-}
+type SimNode = PhysicsNode;
 
 const GraphViewImpl: React.FC<GraphViewProps> = ({
   graphData,
@@ -145,7 +165,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
   const [settings, setSettings] = useState<GraphSettings>(() => {
     const init = loadGraphSettings();
     if (isLocalGraph) {
-      init.showTags = true;
+      init.linkMode = 'both';
     }
     return init;
   });
@@ -197,49 +217,38 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
     wakeUpRef.current();
   }, [isLocalGraph]);
 
-  // Filter nodes & edges based on settings and local/global mode
+  // Filter nodes & edges based on 3-way linkMode, negation queries, and local/global mode
   const filteredGraph = useMemo(() => {
-    let nodes = graphData.nodes.filter((n) => {
-      if (!settings.showTags && n.type === 'tag') return false;
-      if (!settings.showUnresolved && n.type === 'unresolved') return false;
-      if (!settings.showOrphans && n.degree === 0) return false;
-
-      if (settings.filterQuery.trim()) {
-        const q = settings.filterQuery.trim().toLowerCase();
-        if (q.startsWith('path:')) {
-          const sub = q.slice(5).trim();
-          if (!(n.path || n.id).toLowerCase().includes(sub)) return false;
-        } else if (q.startsWith('#') || q.startsWith('tag:')) {
-          const tagSub = (q.startsWith('#') ? q.slice(1) : q.slice(4)).trim();
-          const matchTag =
-            n.tags?.some((t) => t.toLowerCase().includes(tagSub)) ||
-            (n.type === 'tag' && n.label.toLowerCase().includes(tagSub));
-          if (!matchTag) return false;
-        } else {
-          if (!n.label.toLowerCase().includes(q)) return false;
-        }
-      }
-      return true;
+    return filterGraphData(graphData, {
+      linkMode: settings.linkMode,
+      showUnresolved: settings.showUnresolved,
+      showOrphans: settings.showOrphans,
+      filterQuery: settings.filterQuery,
+      localMode,
+      activeNotePath,
     });
+  }, [
+    graphData,
+    settings.linkMode,
+    settings.showUnresolved,
+    settings.showOrphans,
+    settings.filterQuery,
+    localMode,
+    activeNotePath,
+  ]);
 
-    const nodeIds = new Set(nodes.map((n) => n.id));
-    let edges = graphData.edges.filter(
-      (e) => nodeIds.has(e.source) && nodeIds.has(e.target)
+  // Automatic cluster colors (connected components + label propagation / tag clusters)
+  const clusterColorMap = useMemo(() => {
+    if (!settings.autoColorClusters) return new Map<string, string>();
+    return computeClusterColors(
+      filteredGraph.nodes,
+      filteredGraph.edges,
+      settings.linkMode
     );
+  }, [filteredGraph, settings.autoColorClusters, settings.linkMode]);
 
-    if (localMode && activeNotePath) {
-      const neighborIds = new Set<string>([activeNotePath]);
-      for (const e of edges) {
-        if (e.source === activeNotePath) neighborIds.add(e.target);
-        if (e.target === activeNotePath) neighborIds.add(e.source);
-      }
-      nodes = nodes.filter((n) => neighborIds.has(n.id));
-      const allowed = new Set(nodes.map((n) => n.id));
-      edges = edges.filter((e) => allowed.has(e.source) && allowed.has(e.target));
-    }
-
-    return { nodes, edges };
-  }, [graphData, settings, localMode, activeNotePath]);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
   const simNodesRef = useRef<SimNode[]>([]);
   const dragStateRef = useRef<{
@@ -259,35 +268,33 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
     centerScreenY: number;
   } | null>(null);
 
-  // Initialize nodes with Vogel-Spirale (Golden-Angle sunflower distribution)
+  // Initialize node positions and run headless warmup pre-layout before first paint
   useEffect(() => {
     const prevMap = new Map(simNodesRef.current.map((n) => [n.id, n]));
-    const count = filteredGraph.nodes.length || 1;
-    const radius = Math.min(520, 60 + Math.sqrt(count) * 26);
+    const nextNodes = initializeNodePositions(
+      filteredGraph.nodes,
+      prevMap,
+      activeNotePath,
+      localMode
+    );
 
-    simNodesRef.current = filteredGraph.nodes.map((n, idx) => {
-      const existing = prevMap.get(n.id);
-      if (existing) {
-        return {
-          ...existing,
-          ...n,
-        };
-      }
-      const goldenAngle = idx * 2.399963229728653; // Golden angle in radians
-      const r = Math.sqrt((idx + 0.5) / count) * radius;
-      const isCenter = n.id === activeNotePath;
-      return {
-        ...n,
-        x: isCenter ? 0 : Math.cos(goldenAngle) * r,
-        y: isCenter ? 0 : Math.sin(goldenAngle) * r,
-        vx: 0,
-        vy: 0,
-      };
+    const cur = settingsRef.current;
+    const remainingAlpha = runWarmupLayout(nextNodes, filteredGraph.edges, {
+      centerStrength: cur.centerStrength,
+      repelStrength: cur.repelStrength,
+      linkDistance: cur.linkDistance,
+      groupByFolder: cur.groupByFolder,
+      localMode,
+      activeNotePath,
+      maxTicks: 150,
+      maxTimeMs: 250,
+      initialAlpha: 1.0,
     });
 
-    alphaRef.current = 1.0;
+    simNodesRef.current = nextNodes;
+    alphaRef.current = Math.max(remainingAlpha, 0.12);
     wakeUpRef.current();
-  }, [filteredGraph, activeNotePath]);
+  }, [filteredGraph, activeNotePath, localMode]);
 
   // Main Render & Simulation Loop
   useEffect(() => {
@@ -332,122 +339,26 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
       const alpha = alphaRef.current;
 
       // -------------------------------------------------------------
-      // 1. Physics Step (Coulomb Repulsion via Spatial Hash + Springs)
+      // 1. Physics Step (Barnes-Hut Quadtree + Adaptive Springs + Orphan Ring)
       // -------------------------------------------------------------
-      if (alpha > 0.008) {
-        // 1.1 Weak radial centripetal force
-        const cStrength = settings.centerStrength;
-        for (const n of nodes) {
-          if (n.pinned) continue;
-          const gravity =
-            n.id === activeNotePath && localMode ? cStrength * 2.8 : cStrength;
-          n.vx -= n.x * gravity * alpha;
-          n.vy -= n.y * gravity * alpha;
-        }
+      if (alpha > ALPHA_MIN) {
+        stepPhysics(
+          nodes,
+          edges,
+          alpha,
+          {
+            centerStrength: settings.centerStrength,
+            repelStrength: settings.repelStrength,
+            linkDistance: settings.linkDistance,
+            groupByFolder: settings.groupByFolder,
+            localMode,
+            activeNotePath,
+          },
+          nodeMap
+        );
 
-        // 1.2 Spatial Hashing Grid for O(N) Coulomb Repulsion
-        const cellSize = 180;
-        const grid = new Map<number, number[]>();
-        const hash = (cx: number, cy: number) =>
-          ((cx & 0xffff) << 16) | (cy & 0xffff);
-
-        for (let i = 0; i < nodes.length; i++) {
-          const n = nodes[i];
-          const cx = Math.floor(n.x / cellSize);
-          const cy = Math.floor(n.y / cellSize);
-          const key = hash(cx, cy);
-          const list = grid.get(key);
-          if (list) list.push(i);
-          else grid.set(key, [i]);
-        }
-
-        const rep = settings.repelStrength * alpha;
-        const cutoffSq = 380 * 380;
-
-        for (let i = 0; i < nodes.length; i++) {
-          const a = nodes[i];
-          const acx = Math.floor(a.x / cellSize);
-          const acy = Math.floor(a.y / cellSize);
-
-          for (let cx = acx - 1; cx <= acx + 1; cx++) {
-            for (let cy = acy - 1; cy <= acy + 1; cy++) {
-              const cell = grid.get(hash(cx, cy));
-              if (!cell) continue;
-              for (const j of cell) {
-                if (j <= i) continue; // Only once per pair
-                const b = nodes[j];
-                const dx = b.x - a.x;
-                if (dx > 380 || dx < -380) continue;
-                const dy = b.y - a.y;
-                if (dy > 380 || dy < -380) continue;
-                const distSq = dx * dx + dy * dy + 80;
-                if (distSq > cutoffSq) continue;
-
-                const force = rep / distSq;
-                const invDist = 1 / Math.sqrt(distSq);
-                const fx = dx * invDist * force;
-                const fy = dy * invDist * force;
-
-                if (!a.pinned) {
-                  a.vx -= fx;
-                  a.vy -= fy;
-                }
-                if (!b.pinned) {
-                  b.vx += fx;
-                  b.vy += fy;
-                }
-              }
-            }
-          }
-        }
-
-        // 1.3 Degree-weighted Spring Force along edges
-        const baseLinkDist = settings.linkDistance;
-        for (const edge of edges) {
-          const src = nodeMap.get(edge.source);
-          const tgt = nodeMap.get(edge.target);
-          if (!src || !tgt) continue;
-
-          const degA = src.degree || 1;
-          const degB = tgt.degree || 1;
-          let targetDist = baseLinkDist;
-
-          // Leaf node hanging off a hub is pulled closer
-          if (degA === 1 || degB === 1) {
-            targetDist = baseLinkDist * 0.55;
-          } else if (degA > 5 && degB > 5) {
-            // Two major hubs keep a larger distance to prevent cluster collision
-            targetDist = baseLinkDist * 1.8;
-          }
-
-          const dx = tgt.x - src.x;
-          const dy = tgt.y - src.y;
-          const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-          const displacement = dist - targetDist;
-          const springK = (edge.type === 'tag' ? 0.022 : 0.04) * alpha;
-          const fx = (dx / dist) * displacement * springK;
-          const fy = (dy / dist) * displacement * springK;
-
-          if (!src.pinned) {
-            src.vx += fx;
-            src.vy += fy;
-          }
-          if (!tgt.pinned) {
-            tgt.vx -= fx;
-            tgt.vy -= fy;
-          }
-        }
-
-        // 1.4 Velocity integration & damping
-        for (const n of nodes) {
-          if (n.pinned) continue;
-          n.vx *= 0.78;
-          n.vy *= 0.78;
-          n.x += Math.max(-16, Math.min(16, n.vx));
-          n.y += Math.max(-16, Math.min(16, n.vy));
-        }
-
-        alphaRef.current *= nodes.length > 300 ? 0.93 : 0.95;
+        const nextAlpha = alpha * (nodes.length > 400 ? 0.94 : 0.96);
+        alphaRef.current = nextAlpha <= ALPHA_MIN ? 0 : nextAlpha;
         needsDraw = true;
       }
 
@@ -509,7 +420,11 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
       const spotlightBg =
         computedStyle.getPropertyValue('--bg-secondary').trim() || 'rgba(15, 23, 42, 0.85)';
 
-      // 2.1 Draw edges (fine lines)
+      // 2.1 Draw edges (length-aware dimming for long cross-links)
+      const shortEdgeRef = Math.max(48, settings.linkDistance * scale * 1.05);
+      const longEdgeRef = Math.max(shortEdgeRef * 3.5, Math.min(width, height) * 0.45);
+      const edgeSpan = Math.max(1, longEdgeRef - shortEdgeRef);
+
       for (const edge of edges) {
         const src = nodeMap.get(edge.source);
         const tgt = nodeMap.get(edge.target);
@@ -529,13 +444,31 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
           ctx.lineWidth = 1.6;
           ctx.globalAlpha = 1.0;
         } else if (isDimmed) {
-          ctx.strokeStyle = 'rgba(145, 155, 175, 0.06)';
+          ctx.strokeStyle = edgeBaseColor;
           ctx.lineWidth = 0.6;
-          ctx.globalAlpha = 0.15;
+          ctx.globalAlpha = 0.08;
         } else {
-          ctx.strokeStyle = edge.type === 'tag' ? `${secondaryColor}55` : edgeBaseColor;
-          ctx.lineWidth = 0.8;
-          ctx.globalAlpha = 0.85;
+          const screenLen = Math.hypot(tgt.screenX - src.screenX, tgt.screenY! - src.screenY!);
+          const lenFactor = Math.max(0, Math.min(1, (screenLen - shortEdgeRef) / edgeSpan));
+          // Short intra-cluster edges stay crisp (~0.75); long cross-links fade to 0.08
+          const lengthAlpha = 0.75 - lenFactor * 0.67;
+
+          const srcClusterColor = settings.autoColorClusters
+            ? clusterColorMap.get(edge.source)
+            : undefined;
+          const tgtClusterColor = settings.autoColorClusters
+            ? clusterColorMap.get(edge.target)
+            : undefined;
+          const sameClusterColor =
+            srcClusterColor && srcClusterColor === tgtClusterColor ? srcClusterColor : null;
+
+          ctx.strokeStyle = sameClusterColor
+            ? sameClusterColor
+            : edge.type === 'tag'
+              ? secondaryColor
+              : edgeBaseColor;
+          ctx.lineWidth = lenFactor > 0.6 ? 0.65 : 0.85;
+          ctx.globalAlpha = lengthAlpha;
         }
 
         ctx.stroke();
@@ -548,37 +481,85 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         const isSpecial = n.id === activeNotePath || n.id === spotlightId;
         const isConnected = highlightedSet.has(n.id);
         const isDimmed = spotlightId && !isConnected;
+        const isTag = n.type === 'tag';
 
-        // Determine node color
+        // Determine node color (manual groups always take precedence over auto-clustering)
         let nodeColor = defaultNodeColor;
         const groupColor = matchNodeGroup(n, settings.groups);
+        const clusterColor = settings.autoColorClusters
+          ? clusterColorMap.get(n.id)
+          : undefined;
 
         if (groupColor) {
           nodeColor = groupColor;
-        } else if (n.type === 'tag') {
-          nodeColor = secondaryColor;
-        } else if (n.type === 'unresolved') {
-          nodeColor = mutedColor;
         } else if (n.id === activeNotePath) {
           nodeColor = activeColor;
+        } else if (n.type === 'unresolved') {
+          nodeColor = mutedColor;
+        } else if (clusterColor) {
+          nodeColor = clusterColor;
+        } else if (isTag) {
+          nodeColor = secondaryColor;
         }
 
         ctx.save();
-        ctx.globalAlpha = isDimmed ? 0.15 : n.type === 'unresolved' ? 0.45 : 1.0;
+        ctx.globalAlpha = isDimmed
+          ? 0.15
+          : n.type === 'unresolved'
+            ? 0.45
+            : (n.degree || 0) === 0
+              ? 0.72
+              : 1.0;
 
-        // Outer glow/ring for active or spotlighted node
-        if (isSpecial) {
+        if (isTag) {
+          // Render #Tag nodes as distinct accented diamonds with outer ring
+          const r = n.drawRadius * 1.22;
+          if (isSpecial) {
+            ctx.beginPath();
+            ctx.moveTo(n.screenX, n.screenY - (r + 4.5));
+            ctx.lineTo(n.screenX + (r + 4.5), n.screenY);
+            ctx.lineTo(n.screenX, n.screenY + (r + 4.5));
+            ctx.lineTo(n.screenX - (r + 4.5), n.screenY);
+            ctx.closePath();
+            ctx.fillStyle = `${nodeColor}38`;
+            ctx.fill();
+          }
+
+          // Subtle outer ring to separate tag hubs visually from notes
           ctx.beginPath();
-          ctx.arc(n.screenX, n.screenY, n.drawRadius + 4, 0, Math.PI * 2);
-          ctx.fillStyle = `${nodeColor}38`;
+          ctx.moveTo(n.screenX, n.screenY - (r + 2));
+          ctx.lineTo(n.screenX + (r + 2), n.screenY);
+          ctx.lineTo(n.screenX, n.screenY + (r + 2));
+          ctx.lineTo(n.screenX - (r + 2), n.screenY);
+          ctx.closePath();
+          ctx.strokeStyle = secondaryColor;
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
+
+          // Filled diamond
+          ctx.beginPath();
+          ctx.moveTo(n.screenX, n.screenY - r);
+          ctx.lineTo(n.screenX + r, n.screenY);
+          ctx.lineTo(n.screenX, n.screenY + r);
+          ctx.lineTo(n.screenX - r, n.screenY);
+          ctx.closePath();
+          ctx.fillStyle = nodeColor;
+          ctx.fill();
+        } else {
+          // Outer glow/ring for active or spotlighted node
+          if (isSpecial) {
+            ctx.beginPath();
+            ctx.arc(n.screenX, n.screenY, n.drawRadius + 4, 0, Math.PI * 2);
+            ctx.fillStyle = `${nodeColor}38`;
+            ctx.fill();
+          }
+
+          // Inner solid circle
+          ctx.beginPath();
+          ctx.arc(n.screenX, n.screenY, n.drawRadius, 0, Math.PI * 2);
+          ctx.fillStyle = nodeColor;
           ctx.fill();
         }
-
-        // Inner solid circle
-        ctx.beginPath();
-        ctx.arc(n.screenX, n.screenY, n.drawRadius, 0, Math.PI * 2);
-        ctx.fillStyle = nodeColor;
-        ctx.fill();
         ctx.restore();
       }
 
@@ -600,7 +581,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
 
         const isHover = n.id === spotlightId;
         const isConnected = highlightedSet.has(n.id);
-        const isMajorHub = (n.degree || 0) >= 12;
+        const isMajorHub = (n.degree || 0) >= 12 || (n.type === 'tag' && (n.degree || 0) >= 4);
 
         if (scale < textThreshold) {
           // When zoomed out, only show spotlighted, connected or major hubs
@@ -634,7 +615,8 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         const isDimmed = spotlightId && !isConnected;
         if (isDimmed) continue;
 
-        const label = n.label;
+        const label =
+          n.type === 'tag' && !n.label.startsWith('#') ? `#${n.label}` : n.label;
         const approxWidth = label.length * 6.2;
         const box = {
           x1: n.screenX - approxWidth / 2 - 4,
@@ -682,14 +664,18 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         }
 
         ctx.fillStyle =
-          isSpotlight || n.id === activeNotePath ? activeColor : textColor;
+          isSpotlight || n.id === activeNotePath
+            ? activeColor
+            : n.type === 'tag'
+              ? secondaryColor
+              : textColor;
         ctx.fillText(label, n.screenX, n.screenY + n.drawRadius + 4);
         ctx.restore();
       }
 
       ctx.restore();
 
-      if (alphaRef.current > 0.008) {
+      if (alphaRef.current > ALPHA_MIN) {
         scheduleFrame();
       }
     };
@@ -700,6 +686,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
     };
   }, [
     filteredGraph,
+    clusterColorMap,
     activeNotePath,
     hoveredNodeId,
     touchSelectedNode,
@@ -787,7 +774,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         node.vx = 0;
         node.vy = 0;
       }
-      alphaRef.current = Math.max(alphaRef.current, 0.25);
+      alphaRef.current = Math.max(alphaRef.current, 0.3);
       wakeUpRef.current();
       return;
     }
@@ -972,17 +959,34 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
             <Maximize2 size={14} />
             <span>{t('graph.localTitle')}</span>
           </button>
-          <button
-            type="button"
-            className={`graph-pill-btn ${settings.showTags ? 'active' : ''}`}
-            onClick={() =>
-              updateSettings((s) => ({ ...s, showTags: !s.showTags }))
-            }
-            title={t('graph.showTags')}
-          >
-            <Hash size={14} />
-            <span>Tags</span>
-          </button>
+          <div className="graph-segmented-control graph-toolbar-segmented" role="group" aria-label="Graph link mode">
+            <button
+              type="button"
+              className={`graph-segment-btn ${settings.linkMode === 'links' ? 'active' : ''}`}
+              onClick={() => updateSettings((s) => ({ ...s, linkMode: 'links' }))}
+              title={t('graph.modeLinks')}
+            >
+              <Link2 size={13} />
+              <span>{t('graph.modeLinks')}</span>
+            </button>
+            <button
+              type="button"
+              className={`graph-segment-btn ${settings.linkMode === 'both' ? 'active' : ''}`}
+              onClick={() => updateSettings((s) => ({ ...s, linkMode: 'both' }))}
+              title={t('graph.modeBoth')}
+            >
+              <span>{t('graph.modeBoth')}</span>
+            </button>
+            <button
+              type="button"
+              className={`graph-segment-btn ${settings.linkMode === 'tags' ? 'active' : ''}`}
+              onClick={() => updateSettings((s) => ({ ...s, linkMode: 'tags' }))}
+              title={t('graph.modeTags')}
+            >
+              <Hash size={13} />
+              <span>{t('graph.modeTags')}</span>
+            </button>
+          </div>
         </div>
 
         <div className="graph-toolbar-right">
@@ -1093,6 +1097,30 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
                   )}
                 </div>
 
+                <div className="graph-segmented-control" role="group" aria-label="Graph link mode">
+                  <button
+                    type="button"
+                    className={`graph-segment-btn ${settings.linkMode === 'links' ? 'active' : ''}`}
+                    onClick={() => updateSettings((s) => ({ ...s, linkMode: 'links' }))}
+                  >
+                    {t('graph.modeLinks')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`graph-segment-btn ${settings.linkMode === 'both' ? 'active' : ''}`}
+                    onClick={() => updateSettings((s) => ({ ...s, linkMode: 'both' }))}
+                  >
+                    {t('graph.modeBoth')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`graph-segment-btn ${settings.linkMode === 'tags' ? 'active' : ''}`}
+                    onClick={() => updateSettings((s) => ({ ...s, linkMode: 'tags' }))}
+                  >
+                    {t('graph.modeTags')}
+                  </button>
+                </div>
+
                 <label className="graph-control-checkbox">
                   <input
                     type="checkbox"
@@ -1112,21 +1140,6 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
                   <input
                     type="checkbox"
                     className="checkbox-custom"
-                    checked={settings.showTags}
-                    onChange={(e) =>
-                      updateSettings((s) => ({
-                        ...s,
-                        showTags: e.target.checked,
-                      }))
-                    }
-                  />
-                  <span>{t('graph.showTags')}</span>
-                </label>
-
-                <label className="graph-control-checkbox">
-                  <input
-                    type="checkbox"
-                    className="checkbox-custom"
                     checked={settings.showUnresolved}
                     onChange={(e) =>
                       updateSettings((s) => ({
@@ -1136,6 +1149,36 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
                     }
                   />
                   <span>{t('graph.showUnresolved')}</span>
+                </label>
+
+                <label className="graph-control-checkbox">
+                  <input
+                    type="checkbox"
+                    className="checkbox-custom"
+                    checked={settings.groupByFolder}
+                    onChange={(e) =>
+                      updateSettings((s) => ({
+                        ...s,
+                        groupByFolder: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>{t('graph.groupByFolder')}</span>
+                </label>
+
+                <label className="graph-control-checkbox">
+                  <input
+                    type="checkbox"
+                    className="checkbox-custom"
+                    checked={settings.autoColorClusters}
+                    onChange={(e) =>
+                      updateSettings((s) => ({
+                        ...s,
+                        autoColorClusters: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>{t('graph.autoColorClusters')}</span>
                 </label>
               </div>
             )}
@@ -1364,7 +1407,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         <span className="legend-item">
           <span className="legend-dot active-dot" /> {t('graph.legendCurrent')}
         </span>
-        {settings.showTags && (
+        {settings.linkMode !== 'links' && (
           <span className="legend-item">
             <span className="legend-dot tag-dot" /> #Tag
           </span>
