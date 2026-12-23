@@ -20,9 +20,11 @@ import {
   ALPHA_MIN,
   computeClusterColors,
   filterGraphData,
+  getConnectedSubgraph,
   initializeNodePositions,
-  runWarmupLayout,
+  runIslandWarmupLayout,
   stepPhysics,
+  type ComponentIsland,
   type GraphLinkMode,
   type PhysicsNode,
 } from '../utils/graphPhysics';
@@ -174,12 +176,14 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
   const [showControls, setShowControls] = useState(false);
   const [controlsTab, setControlsTab] = useState<'filter' | 'groups' | 'physics'>('filter');
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [pinnedRootId, setPinnedRootId] = useState<string | null>(null);
   const [touchSelectedNode, setTouchSelectedNode] = useState<SimNode | null>(null);
   const [themeVersion, setThemeVersion] = useState(0);
 
   const alphaRef = useRef(1.0);
   const wakeUpRef = useRef<() => void>(() => {});
   const transformRef = useRef({ x: 0, y: 0, scale: isLocalGraph ? 0.95 : 0.75 });
+  const islandsRef = useRef<ComponentIsland[]>([]);
 
   // Listen for theme attribute changes on document.documentElement
   useEffect(() => {
@@ -237,7 +241,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
     activeNotePath,
   ]);
 
-  // Automatic cluster colors (connected components + label propagation / tag clusters)
+  // Automatic cluster colors (connected components + sub-communities / tag clusters)
   const clusterColorMap = useMemo(() => {
     if (!settings.autoColorClusters) return new Map<string, string>();
     return computeClusterColors(
@@ -246,6 +250,33 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
       settings.linkMode
     );
   }, [filteredGraph, settings.autoColorClusters, settings.linkMode]);
+
+  // Transitive connected subgraph for right-click network spotlight
+  const pinnedSubgraph = useMemo(() => {
+    if (!pinnedRootId) return null;
+    if (!filteredGraph.nodes.some((n) => n.id === pinnedRootId)) return null;
+    return getConnectedSubgraph(pinnedRootId, filteredGraph.edges);
+  }, [pinnedRootId, filteredGraph]);
+
+  // Clear pinned spotlight if the pinned root node is filtered out
+  useEffect(() => {
+    if (pinnedRootId && !filteredGraph.nodes.some((n) => n.id === pinnedRootId)) {
+      setPinnedRootId(null);
+    }
+  }, [pinnedRootId, filteredGraph]);
+
+  // Escape key resets right-click network spotlight
+  useEffect(() => {
+    if (!pinnedRootId) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPinnedRootId(null);
+        wakeUpRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pinnedRootId]);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -256,9 +287,11 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
     nodeId?: string;
     startX: number;
     startY: number;
+    downX: number;
+    downY: number;
     moved: boolean;
     startTime: number;
-  }>({ type: 'none', startX: 0, startY: 0, moved: false, startTime: 0 });
+  }>({ type: 'none', startX: 0, startY: 0, downX: 0, downY: 0, moved: false, startTime: 0 });
 
   // Pinch-to-zoom state
   const touchStateRef = useRef<{
@@ -268,7 +301,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
     centerScreenY: number;
   } | null>(null);
 
-  // Initialize node positions and run headless warmup pre-layout before first paint
+  // Initialize node positions and run 2-stage collision-free island warmup before first paint
   useEffect(() => {
     const prevMap = new Map(simNodesRef.current.map((n) => [n.id, n]));
     const nextNodes = initializeNodePositions(
@@ -279,20 +312,21 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
     );
 
     const cur = settingsRef.current;
-    const remainingAlpha = runWarmupLayout(nextNodes, filteredGraph.edges, {
+    const warmup = runIslandWarmupLayout(nextNodes, filteredGraph.edges, {
       centerStrength: cur.centerStrength,
       repelStrength: cur.repelStrength,
       linkDistance: cur.linkDistance,
       groupByFolder: cur.groupByFolder,
       localMode,
       activeNotePath,
-      maxTicks: 150,
-      maxTimeMs: 250,
+      maxTicks: 160,
+      maxTimeMs: 300,
       initialAlpha: 1.0,
     });
 
     simNodesRef.current = nextNodes;
-    alphaRef.current = Math.max(remainingAlpha, 0.12);
+    islandsRef.current = warmup.islands;
+    alphaRef.current = Math.max(warmup.alpha, 0.08);
     wakeUpRef.current();
   }, [filteredGraph, activeNotePath, localMode]);
 
@@ -339,7 +373,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
       const alpha = alphaRef.current;
 
       // -------------------------------------------------------------
-      // 1. Physics Step (Barnes-Hut Quadtree + Adaptive Springs + Orphan Ring)
+      // 1. Physics Step (Island Home Gravity + Barnes-Hut + Separation)
       // -------------------------------------------------------------
       if (alpha > ALPHA_MIN) {
         stepPhysics(
@@ -353,6 +387,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
             groupByFolder: settings.groupByFolder,
             localMode,
             activeNotePath,
+            islands: islandsRef.current,
           },
           nodeMap
         );
@@ -393,14 +428,22 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         );
       }
 
-      // Highlight / spotlight calculations
-      const spotlightId = hoveredNodeId || touchSelectedNode?.id || null;
+      // Highlight / spotlight calculations:
+      // Right-click pinned transitive subgraph takes precedence over 1-hop hover spotlight
+      const isPinnedActive = Boolean(pinnedRootId && pinnedSubgraph);
+      const hoverSpotlightId = !isPinnedActive
+        ? hoveredNodeId || touchSelectedNode?.id || null
+        : null;
+      const hasSpotlight = isPinnedActive || hoverSpotlightId !== null;
+
       const highlightedSet = new Set<string>();
-      if (spotlightId) {
-        highlightedSet.add(spotlightId);
+      if (isPinnedActive && pinnedSubgraph) {
+        for (const id of pinnedSubgraph.nodeIds) highlightedSet.add(id);
+      } else if (hoverSpotlightId) {
+        highlightedSet.add(hoverSpotlightId);
         for (const e of edges) {
-          if (e.source === spotlightId) highlightedSet.add(e.target);
-          if (e.target === spotlightId) highlightedSet.add(e.source);
+          if (e.source === hoverSpotlightId) highlightedSet.add(e.target);
+          if (e.target === hoverSpotlightId) highlightedSet.add(e.source);
         }
       }
 
@@ -420,33 +463,52 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
       const spotlightBg =
         computedStyle.getPropertyValue('--bg-secondary').trim() || 'rgba(15, 23, 42, 0.85)';
 
-      // 2.1 Draw edges (length-aware dimming for long cross-links)
+      // 2.1 Draw edges (length-aware dimming; full clarity inside pinned subgraph / hover)
       const shortEdgeRef = Math.max(48, settings.linkDistance * scale * 1.05);
       const longEdgeRef = Math.max(shortEdgeRef * 3.5, Math.min(width, height) * 0.45);
       const edgeSpan = Math.max(1, longEdgeRef - shortEdgeRef);
 
-      for (const edge of edges) {
+      for (let edgeIdx = 0; edgeIdx < edges.length; edgeIdx++) {
+        const edge = edges[edgeIdx];
         const src = nodeMap.get(edge.source);
         const tgt = nodeMap.get(edge.target);
         if (!src || !tgt || src.screenX == null || tgt.screenX == null) continue;
 
-        const isHighlighted =
-          spotlightId &&
-          (edge.source === spotlightId || edge.target === spotlightId);
-        const isDimmed = spotlightId && !isHighlighted;
+        const isPinnedEdge = Boolean(isPinnedActive && pinnedSubgraph?.edgeIndices.has(edgeIdx));
+        const isHoverEdge =
+          !isPinnedActive &&
+          hoverSpotlightId !== null &&
+          (edge.source === hoverSpotlightId || edge.target === hoverSpotlightId);
+        const isHighlighted = isPinnedEdge || isHoverEdge;
+        const isDimmed = hasSpotlight && !isHighlighted;
 
         ctx.beginPath();
         ctx.moveTo(src.screenX, src.screenY!);
         ctx.lineTo(tgt.screenX, tgt.screenY!);
 
-        if (isHighlighted) {
+        if (isPinnedEdge) {
+          const srcClusterColor = settings.autoColorClusters
+            ? clusterColorMap.get(edge.source)
+            : undefined;
+          const tgtClusterColor = settings.autoColorClusters
+            ? clusterColorMap.get(edge.target)
+            : undefined;
+          const sameClusterColor =
+            srcClusterColor && srcClusterColor === tgtClusterColor ? srcClusterColor : null;
+          ctx.strokeStyle =
+            edge.source === pinnedRootId || edge.target === pinnedRootId
+              ? activeColor
+              : sameClusterColor || (edge.type === 'tag' ? secondaryColor : activeColor);
+          ctx.lineWidth = 1.4;
+          ctx.globalAlpha = 0.85;
+        } else if (isHoverEdge) {
           ctx.strokeStyle = edge.type === 'tag' ? secondaryColor : activeColor;
           ctx.lineWidth = 1.6;
           ctx.globalAlpha = 1.0;
         } else if (isDimmed) {
           ctx.strokeStyle = edgeBaseColor;
           ctx.lineWidth = 0.6;
-          ctx.globalAlpha = 0.08;
+          ctx.globalAlpha = isPinnedActive ? 0.1 : 0.08;
         } else {
           const screenLen = Math.hypot(tgt.screenX - src.screenX, tgt.screenY! - src.screenY!);
           const lenFactor = Math.max(0, Math.min(1, (screenLen - shortEdgeRef) / edgeSpan));
@@ -478,9 +540,14 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
       for (const n of nodes) {
         if (n.screenX == null || n.screenY == null || n.drawRadius == null) continue;
 
-        const isSpecial = n.id === activeNotePath || n.id === spotlightId;
+        const isPinnedRoot = isPinnedActive && n.id === pinnedRootId;
+        const isSpecial =
+          n.id === activeNotePath ||
+          n.id === hoverSpotlightId ||
+          isPinnedRoot ||
+          (isPinnedActive && n.id === hoveredNodeId && highlightedSet.has(n.id));
         const isConnected = highlightedSet.has(n.id);
-        const isDimmed = spotlightId && !isConnected;
+        const isDimmed = hasSpotlight && !isConnected;
         const isTag = n.type === 'tag';
 
         // Determine node color (manual groups always take precedence over auto-clustering)
@@ -504,12 +571,16 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
 
         ctx.save();
         ctx.globalAlpha = isDimmed
-          ? 0.15
-          : n.type === 'unresolved'
-            ? 0.45
-            : (n.degree || 0) === 0
-              ? 0.72
-              : 1.0;
+          ? isPinnedActive
+            ? 0.11
+            : 0.15
+          : isPinnedActive
+            ? 1.0
+            : n.type === 'unresolved'
+              ? 0.45
+              : (n.degree || 0) === 0
+                ? 0.72
+                : 1.0;
 
         if (isTag) {
           // Render #Tag nodes as distinct accented diamonds with outer ring
@@ -525,18 +596,16 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
             ctx.fill();
           }
 
-          // Subtle outer ring to separate tag hubs visually from notes
           ctx.beginPath();
           ctx.moveTo(n.screenX, n.screenY - (r + 2));
           ctx.lineTo(n.screenX + (r + 2), n.screenY);
           ctx.lineTo(n.screenX, n.screenY + (r + 2));
           ctx.lineTo(n.screenX - (r + 2), n.screenY);
           ctx.closePath();
-          ctx.strokeStyle = secondaryColor;
-          ctx.lineWidth = 1.25;
+          ctx.strokeStyle = isPinnedRoot ? activeColor : secondaryColor;
+          ctx.lineWidth = isPinnedRoot ? 2.5 : 1.25;
           ctx.stroke();
 
-          // Filled diamond
           ctx.beginPath();
           ctx.moveTo(n.screenX, n.screenY - r);
           ctx.lineTo(n.screenX + r, n.screenY);
@@ -546,7 +615,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
           ctx.fillStyle = nodeColor;
           ctx.fill();
         } else {
-          // Outer glow/ring for active or spotlighted node
+          // Outer glow/ring for active, hovered, or pinned root node
           if (isSpecial) {
             ctx.beginPath();
             ctx.arc(n.screenX, n.screenY, n.drawRadius + 4, 0, Math.PI * 2);
@@ -559,117 +628,153 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
           ctx.arc(n.screenX, n.screenY, n.drawRadius, 0, Math.PI * 2);
           ctx.fillStyle = nodeColor;
           ctx.fill();
+
+          // Prominent 2.5px accent ring on the right-click pinned root node
+          if (isPinnedRoot) {
+            ctx.beginPath();
+            ctx.arc(n.screenX, n.screenY, n.drawRadius + 3, 0, Math.PI * 2);
+            ctx.strokeStyle = activeColor;
+            ctx.lineWidth = 2.5;
+            ctx.stroke();
+          }
         }
         ctx.restore();
       }
 
       // -------------------------------------------------------------
-      // 2.3 Intelligent Anti-Collision Label Rendering
+      // 2.3 Screen-Space Label Collision Culling & Truncation
       // -------------------------------------------------------------
       const textThreshold = settings.textFadeThreshold;
       const candidateNodes = nodes.filter((n) => {
         if (n.screenX == null || n.screenY == null) return false;
-        // Cull outside canvas bounds with margin
         if (
-          n.screenX < -100 ||
-          n.screenX > width + 100 ||
-          n.screenY < -100 ||
-          n.screenY > height + 100
+          n.screenX < -120 ||
+          n.screenX > width + 120 ||
+          n.screenY < -120 ||
+          n.screenY > height + 120
         ) {
           return false;
         }
 
-        const isHover = n.id === spotlightId;
         const isConnected = highlightedSet.has(n.id);
+        if (hasSpotlight && !isConnected) {
+          // Completely hide labels of dimmed nodes outside active spotlight
+          return false;
+        }
+
+        const isDirectFocus =
+          n.id === hoveredNodeId ||
+          n.id === pinnedRootId ||
+          n.id === touchSelectedNode?.id;
         const isMajorHub = (n.degree || 0) >= 12 || (n.type === 'tag' && (n.degree || 0) >= 4);
 
         if (scale < textThreshold) {
-          // When zoomed out, only show spotlighted, connected or major hubs
-          return isHover || isConnected || isMajorHub;
+          return isDirectFocus || isConnected || isMajorHub;
         }
         return true;
       });
 
-      // Priority sort: Spotlighted -> Active Note -> Degree descending
+      // Strict priority order:
+      // 1. Directly hovered or right-click pinned root node
+      // 2. Highlighted nodes (hover neighbors or pinned transitive subgraph)
+      // 3. #Tag nodes
+      // 4. Active note & degree descending
+      const getLabelPriority = (n: SimNode): number => {
+        if (n.id === pinnedRootId) return 0;
+        if (n.id === hoveredNodeId || n.id === touchSelectedNode?.id) return 1;
+        if (highlightedSet.has(n.id)) return 2;
+        if (n.type === 'tag') return 3;
+        if (n.id === activeNotePath) return 4;
+        return 5;
+      };
+
       candidateNodes.sort((a, b) => {
-        if (a.id === spotlightId) return -1;
-        if (b.id === spotlightId) return 1;
-        if (highlightedSet.has(a.id) && !highlightedSet.has(b.id)) return -1;
-        if (highlightedSet.has(b.id) && !highlightedSet.has(a.id)) return 1;
-        if (a.id === activeNotePath) return -1;
-        if (b.id === activeNotePath) return 1;
+        const pa = getLabelPriority(a);
+        const pb = getLabelPriority(b);
+        if (pa !== pb) return pa - pb;
         return (b.degree || 0) - (a.degree || 0);
       });
 
-      const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+      const drawnLabelBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
       const globalTextAlpha =
         scale < textThreshold
-          ? 0.8
-          : Math.min(1.0, (scale - textThreshold) / 0.4);
+          ? 0.85
+          : Math.min(1.0, (scale - textThreshold) / 0.35);
 
       for (const n of candidateNodes) {
         if (n.screenX == null || n.screenY == null || n.drawRadius == null) continue;
 
-        const isSpotlight = n.id === spotlightId;
+        const isPinnedRoot = isPinnedActive && n.id === pinnedRootId;
+        const isHovered = n.id === hoveredNodeId;
+        const isDirectFocus =
+          isPinnedRoot ||
+          (isHovered && (!isPinnedActive || highlightedSet.has(n.id))) ||
+          n.id === touchSelectedNode?.id;
         const isConnected = highlightedSet.has(n.id);
-        const isDimmed = spotlightId && !isConnected;
-        if (isDimmed) continue;
 
-        const label =
+        const rawLabel =
           n.type === 'tag' && !n.label.startsWith('#') ? `#${n.label}` : n.label;
-        const approxWidth = label.length * 6.2;
+        const displayLabel =
+          !isDirectFocus && rawLabel.length > 28
+            ? `${rawLabel.slice(0, 28)}…`
+            : rawLabel;
+
+        const fontStr = `${
+          isDirectFocus || n.id === activeNotePath ? '600 ' : '400 '
+        }11.5px Inter, system-ui, sans-serif`;
+        ctx.font = fontStr;
+        const measuredWidth = ctx.measureText(displayLabel).width;
+        const pad = 4;
+        const labelTop = n.screenY + n.drawRadius + 4;
         const box = {
-          x1: n.screenX - approxWidth / 2 - 4,
-          y1: n.screenY + n.drawRadius + 2,
-          x2: n.screenX + approxWidth / 2 + 4,
-          y2: n.screenY + n.drawRadius + 18,
+          x1: n.screenX - measuredWidth / 2 - pad,
+          y1: labelTop - pad,
+          x2: n.screenX + measuredWidth / 2 + pad,
+          y2: labelTop + 14 + pad,
         };
 
-        // Anti-overlap check
+        // Screen-space bounding-box collision check (never drop directly focused label)
         let collides = false;
-        for (const pb of placedBoxes) {
+        for (const pb of drawnLabelBoxes) {
           if (box.x1 < pb.x2 && box.x2 > pb.x1 && box.y1 < pb.y2 && box.y2 > pb.y1) {
             collides = true;
             break;
           }
         }
 
-        if (collides && !isSpotlight) {
+        if (collides && !isDirectFocus) {
           continue;
         }
 
-        placedBoxes.push(box);
+        drawnLabelBoxes.push(box);
 
         ctx.save();
-        const fontAlpha = isSpotlight || isConnected ? 1.0 : globalTextAlpha;
-        ctx.globalAlpha = fontAlpha;
-        ctx.font = `${
-          isSpotlight || n.id === activeNotePath ? '600 ' : '400 '
-        }11.5px Inter, system-ui, sans-serif`;
+        ctx.globalAlpha = isDirectFocus || isConnected ? 1.0 : globalTextAlpha;
+        ctx.font = fontStr;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
 
-        // Draw pill background for spotlighted text to guarantee 100% legibility
-        if (isSpotlight) {
+        // Draw pill background for hovered / pinned root node for 100% legibility
+        if (isDirectFocus) {
           ctx.fillStyle = spotlightBg;
           ctx.beginPath();
           ctx.roundRect(
             box.x1 - 2,
-            box.y1 - 1,
+            box.y1,
             box.x2 - box.x1 + 4,
-            box.y2 - box.y1 + 2,
+            box.y2 - box.y1,
             4
           );
           ctx.fill();
         }
 
         ctx.fillStyle =
-          isSpotlight || n.id === activeNotePath
+          isDirectFocus || n.id === activeNotePath
             ? activeColor
             : n.type === 'tag'
               ? secondaryColor
               : textColor;
-        ctx.fillText(label, n.screenX, n.screenY + n.drawRadius + 4);
+        ctx.fillText(displayLabel, n.screenX, labelTop);
         ctx.restore();
       }
 
@@ -689,6 +794,8 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
     clusterColorMap,
     activeNotePath,
     hoveredNodeId,
+    pinnedRootId,
+    pinnedSubgraph,
     touchSelectedNode,
     settings,
     localMode,
@@ -733,6 +840,8 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
 
   // Pointer / Mouse Events
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    // Ignore right-click here; handled by onContextMenu for transitive subgraph spotlight
+    if (e.button === 2) return;
     // If two or more touches are active, pinch handler takes over
     if (e.pointerType === 'touch' && touchStateRef.current) return;
 
@@ -744,6 +853,8 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         nodeId: hit.id,
         startX: e.clientX,
         startY: e.clientY,
+        downX: e.clientX,
+        downY: e.clientY,
         moved: false,
         startTime: Date.now(),
       };
@@ -752,19 +863,31 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         type: 'pan',
         startX: e.clientX - transformRef.current.x,
         startY: e.clientY - transformRef.current.y,
+        downX: e.clientX,
+        downY: e.clientY,
         moved: false,
         startTime: Date.now(),
       };
     }
   };
 
+  const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const hit = findNodeAt(e.clientX, e.clientY);
+    if (hit) {
+      setPinnedRootId(hit.id);
+    } else {
+      setPinnedRootId(null);
+    }
+    wakeUpRef.current();
+  };
+
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const state = dragStateRef.current;
 
     if (state.type === 'node' && state.nodeId) {
-      const dx = Math.abs(e.clientX - state.startX);
-      const dy = Math.abs(e.clientY - state.startY);
-      if (dx > 4 || dy > 4) state.moved = true;
+      const dist = Math.hypot(e.clientX - state.downX, e.clientY - state.downY);
+      if (dist >= 5) state.moved = true;
 
       const { x, y } = screenToWorld(e.clientX, e.clientY);
       const node = simNodesRef.current.find((n) => n.id === state.nodeId);
@@ -780,9 +903,10 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
     }
 
     if (state.type === 'pan') {
+      const dist = Math.hypot(e.clientX - state.downX, e.clientY - state.downY);
+      if (dist >= 5) state.moved = true;
       transformRef.current.x = e.clientX - state.startX;
       transformRef.current.y = e.clientY - state.startY;
-      state.moved = true;
       wakeUpRef.current();
       return;
     }
@@ -817,7 +941,11 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         }
       }
     } else if (state.type === 'pan' && !state.moved) {
-      // Tap on empty space: clear touch selection
+      // Click/Tap on empty space (< 5px movement): clear right-click spotlight & touch selection
+      if (pinnedRootId) {
+        setPinnedRootId(null);
+        wakeUpRef.current();
+      }
       if (touchSelectedNode) {
         setTouchSelectedNode(null);
         wakeUpRef.current();
@@ -828,6 +956,8 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
       type: 'none',
       startX: 0,
       startY: 0,
+      downX: 0,
+      downY: 0,
       moved: false,
       startTime: 0,
     };
@@ -868,6 +998,8 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         type: 'none',
         startX: 0,
         startY: 0,
+        downX: 0,
+        downY: 0,
         moved: false,
         startTime: 0,
       };
@@ -1355,7 +1487,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         </div>
       )}
 
-      {/* HTML5 Canvas with Touch Gestures */}
+      {/* HTML5 Canvas with Touch Gestures & Right-Click Subgraph Spotlight */}
       <canvas
         ref={canvasRef}
         className="graph-canvas"
@@ -1363,6 +1495,7 @@ const GraphViewImpl: React.FC<GraphViewProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onContextMenu={handleContextMenu}
         onWheel={handleWheel}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}

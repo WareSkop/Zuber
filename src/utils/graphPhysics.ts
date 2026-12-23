@@ -11,6 +11,18 @@ export interface PhysicsNode extends GraphNode {
   screenX?: number;
   screenY?: number;
   drawRadius?: number;
+  communityId?: string;
+  componentId?: number;
+  homeX?: number;
+  homeY?: number;
+}
+
+export interface ComponentIsland {
+  id: number;
+  nodeIds: string[];
+  homeX: number;
+  homeY: number;
+  radius: number;
 }
 
 export interface PhysicsOptions {
@@ -23,6 +35,8 @@ export interface PhysicsOptions {
   folderStrength?: number;
   localMode?: boolean;
   activeNotePath?: string | null;
+  islandGap?: number;
+  islands?: ComponentIsland[];
 }
 
 export interface FilterGraphOptions {
@@ -39,7 +53,13 @@ export interface FilteredGraphResult {
   edges: GraphEdge[];
 }
 
+export interface SubgraphResult {
+  nodeIds: Set<string>;
+  edgeIndices: Set<number>;
+}
+
 export const ALPHA_MIN = 0.005;
+export const DEFAULT_ISLAND_GAP = 90;
 
 /** Harmonious, high-contrast palette readable on both dark and light themes. */
 export const CLUSTER_PALETTE = [
@@ -56,6 +76,16 @@ export const CLUSTER_PALETTE = [
   '#14b8a6', // Teal
   '#d946ef', // Fuchsia
 ] as const;
+
+export function getNodePhysicsRadius(node: Pick<GraphNode, 'degree'>): number {
+  return 3.0 + Math.log(1 + (node.degree || 0)) * 2.0;
+}
+
+export function computeScaledIslandGap(repelStrength: number, explicitGap?: number): number {
+  if (explicitGap !== undefined) return explicitGap;
+  const scale = Math.max(0.6, Math.min(2.0, repelStrength / 2400));
+  return Math.round(DEFAULT_ISLAND_GAP * scale);
+}
 
 // ---------------------------------------------------------------------------
 // 1. Dynamic Filtering, Negation & Degree Recalculation
@@ -151,10 +181,6 @@ export function filterGraphData(
     if (!showUnresolved && n.type === 'unresolved') continue;
     if (linkMode === 'tags' && n.type === 'unresolved') continue;
 
-    // Negative tag filters:
-    // - In 'both' and 'tags' modes, exclude the matching #tag hub node so status/meta tags
-    //   like -#todo or -tag:#inbox do not pull unrelated topic clusters together.
-    // - In 'links' mode (no tag nodes), exclude notes carrying the negated tag.
     if (parsed.negativeTags.length > 0) {
       if (n.type === 'tag') {
         const tagLabel = normalizeTag(n.label);
@@ -168,18 +194,14 @@ export function filterGraphData(
       }
     }
 
-    // Negative path / text filters
     const nodePath = (n.path || n.id).toLowerCase();
     const nodeLabel = n.label.toLowerCase();
     if (parsed.negativePaths.some((p) => nodePath.includes(p))) continue;
     if (parsed.negativeTexts.some((txt) => nodeLabel.includes(txt))) continue;
 
-    // Positive filters
     if (hasPositiveFilter) {
       if (parsed.positivePaths.length > 0) {
-        if (n.type === 'tag') {
-          // Tag nodes are kept provisionally if connected to matching notes; handled below
-        } else if (!parsed.positivePaths.every((p) => nodePath.includes(p))) {
+        if (n.type !== 'tag' && !parsed.positivePaths.every((p) => nodePath.includes(p))) {
           continue;
         }
       }
@@ -221,7 +243,7 @@ export function filterGraphData(
     degreeMap.set(e.target, (degreeMap.get(e.target) ?? 0) + 1);
   }
 
-  // Step 4: Apply orphan filter (and drop disconnected tag nodes that have no remaining notes)
+  // Step 4: Apply orphan filter (and drop disconnected tag nodes)
   let nodes = candidateNodes
     .map((n) => ({
       ...n,
@@ -247,7 +269,6 @@ export function filterGraphData(
     const allowed = new Set(nodes.map((n) => n.id));
     activeEdges = activeEdges.filter((e) => allowed.has(e.source) && allowed.has(e.target));
 
-    // Recompute degrees within the local subgraph
     const localDegrees = new Map<string, number>();
     for (const n of nodes) localDegrees.set(n.id, 0);
     for (const e of activeEdges) {
@@ -264,17 +285,206 @@ export function filterGraphData(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Barnes-Hut 2D Quadtree for O(N log N) Global Repulsion
+// 2. Transitive Connected Subgraph BFS (Right-Click Network Spotlight)
+// ---------------------------------------------------------------------------
+
+/**
+ * Undirected BFS from `startNodeId` across all active edges.
+ * Returns all transitively reachable node IDs (1..N hops) and the indices
+ * of all edges whose endpoints both belong to that reachable subgraph.
+ */
+export function getConnectedSubgraph(
+  startNodeId: string,
+  activeEdges: Array<{ source: string; target: string }>
+): SubgraphResult {
+  const nodeIds = new Set<string>([startNodeId]);
+  const edgeIndices = new Set<number>();
+
+  if (activeEdges.length === 0) {
+    return { nodeIds, edgeIndices };
+  }
+
+  const adj = new Map<string, string[]>();
+  for (const e of activeEdges) {
+    let listS = adj.get(e.source);
+    if (!listS) {
+      listS = [];
+      adj.set(e.source, listS);
+    }
+    listS.push(e.target);
+
+    let listT = adj.get(e.target);
+    if (!listT) {
+      listT = [];
+      adj.set(e.target, listT);
+    }
+    listT.push(e.source);
+  }
+
+  const queue: string[] = [startNodeId];
+  let head = 0;
+  while (head < queue.length) {
+    const curr = queue[head++];
+    const neighbors = adj.get(curr);
+    if (!neighbors) continue;
+    for (const nb of neighbors) {
+      if (!nodeIds.has(nb)) {
+        nodeIds.add(nb);
+        queue.push(nb);
+      }
+    }
+  }
+
+  for (let i = 0; i < activeEdges.length; i++) {
+    const e = activeEdges[i];
+    if (nodeIds.has(e.source) && nodeIds.has(e.target)) {
+      edgeIndices.add(i);
+    }
+  }
+
+  return { nodeIds, edgeIndices };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Connected Components & Sub-Community Detection (Label Propagation)
+// ---------------------------------------------------------------------------
+
+function buildAdjacency(
+  nodes: Array<{ id: string }>,
+  edges: Array<{ source: string; target: string }>
+): Map<string, string[]> {
+  const adj = new Map<string, string[]>();
+  for (const n of nodes) adj.set(n.id, []);
+  for (const e of edges) {
+    if (!adj.has(e.source) || !adj.has(e.target)) continue;
+    adj.get(e.source)!.push(e.target);
+    adj.get(e.target)!.push(e.source);
+  }
+  return adj;
+}
+
+export function findConnectedComponents(
+  nodes: Array<{ id: string; degree?: number }>,
+  edges: Array<{ source: string; target: string }>
+): string[][] {
+  const adj = buildAdjacency(nodes, edges);
+  const visited = new Set<string>();
+  const components: string[][] = [];
+
+  for (const n of nodes) {
+    if ((n.degree || 0) === 0 || visited.has(n.id)) continue;
+    const comp: string[] = [];
+    const queue: string[] = [n.id];
+    visited.add(n.id);
+    let head = 0;
+    while (head < queue.length) {
+      const curr = queue[head++];
+      comp.push(curr);
+      for (const nb of adj.get(curr) ?? []) {
+        if (!visited.has(nb)) {
+          visited.add(nb);
+          queue.push(nb);
+        }
+      }
+    }
+    components.push(comp);
+  }
+
+  components.sort((a, b) => b.length - a.length || a[0].localeCompare(b[0]));
+  return components;
+}
+
+/**
+ * Runs asynchronous deterministic Label Propagation (18 iterations) on a component
+ * with > 8 nodes to identify tightly knit sub-communities.
+ */
+export function detectSubCommunities(
+  componentNodeIds: string[],
+  adj: Map<string, string[]>,
+  componentPrefix: string,
+  iterations = 18
+): Map<string, string> {
+  const result = new Map<string, string>();
+  if (componentNodeIds.length <= 8) {
+    const singleId = `${componentPrefix}:0`;
+    for (const id of componentNodeIds) result.set(id, singleId);
+    return result;
+  }
+
+  const labels = new Map<string, string>();
+  for (const id of componentNodeIds) labels.set(id, id);
+
+  for (let iter = 0; iter < iterations; iter++) {
+    let changed = false;
+    // Deterministic pseudo-random sweep order per iteration avoids directional/lexicographic snowballs
+    const ordered = [...componentNodeIds].sort(
+      (a, b) => hashString(`${a}#${iter}`) - hashString(`${b}#${iter}`)
+    );
+
+    for (const id of ordered) {
+      const neighbors = adj.get(id);
+      if (!neighbors || neighbors.length === 0) continue;
+
+      const counts = new Map<string, number>();
+      for (const nb of neighbors) {
+        const lbl = labels.get(nb);
+        if (!lbl) continue;
+        counts.set(lbl, (counts.get(lbl) ?? 0) + 1);
+      }
+
+      const currentLabel = labels.get(id)!;
+      let bestLabel = currentLabel;
+      let bestCount = counts.get(currentLabel) ?? 0;
+      let bestTie = hashString(`${currentLabel}@${id}`);
+
+      for (const [lbl, cnt] of counts.entries()) {
+        if (cnt > bestCount) {
+          bestCount = cnt;
+          bestLabel = lbl;
+          bestTie = hashString(`${lbl}@${id}`);
+        } else if (cnt === bestCount && cnt > 0) {
+          const tie = hashString(`${lbl}@${id}`);
+          if (tie < bestTie) {
+            bestLabel = lbl;
+            bestTie = tie;
+          }
+        }
+      }
+
+      if (bestLabel !== currentLabel) {
+        labels.set(id, bestLabel);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  // Normalize community IDs deterministically
+  const uniqueLabels = Array.from(new Set(labels.values())).sort();
+  const labelIndex = new Map<string, number>();
+  uniqueLabels.forEach((lbl, idx) => labelIndex.set(lbl, idx));
+
+  for (const id of componentNodeIds) {
+    const idx = labelIndex.get(labels.get(id)!) ?? 0;
+    result.set(id, `${componentPrefix}:${idx}`);
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Barnes-Hut 2D Quadtree for O(N log N) Repulsion (Community-Aware)
 // ---------------------------------------------------------------------------
 
 export interface QuadTreeNode {
-  x: number; // left bound
-  y: number; // top bound
-  size: number; // width & height of square
-  cx: number; // center of mass X
-  cy: number; // center of mass Y
+  x: number;
+  y: number;
+  size: number;
+  cx: number;
+  cy: number;
   mass: number;
-  bodyIndex: number; // >= 0 for single-body leaf, -1 for internal or multi-body coincident leaf
+  bodyIndex: number;
+  communityId: string | null; // non-null if all bodies in this quad share one communityId
+  mixedCommunity: boolean;
   nw: QuadTreeNode | null;
   ne: QuadTreeNode | null;
   sw: QuadTreeNode | null;
@@ -293,6 +503,8 @@ function createQuadNode(x: number, y: number, size: number): QuadTreeNode {
     cy: 0,
     mass: 0,
     bodyIndex: -1,
+    communityId: null,
+    mixedCommunity: false,
     nw: null,
     ne: null,
     sw: null,
@@ -309,6 +521,7 @@ function insertBody(
   bodyIdx: number,
   bx: number,
   by: number,
+  commId: string | null,
   nodes: PhysicsNode[],
   depth: number
 ): void {
@@ -317,16 +530,21 @@ function insertBody(
     q.cy = by;
     q.mass = 1;
     q.bodyIndex = bodyIdx;
+    q.communityId = commId;
+    q.mixedCommunity = false;
     return;
   }
 
-  // Update center of mass incrementally
   const newMass = q.mass + 1;
   q.cx = (q.cx * q.mass + bx) / newMass;
   q.cy = (q.cy * q.mass + by) / newMass;
   q.mass = newMass;
 
-  // Prevent infinite subdivision for coincident positions
+  if (!q.mixedCommunity && q.communityId !== commId) {
+    q.mixedCommunity = true;
+    q.communityId = null;
+  }
+
   if (depth >= MAX_QUAD_DEPTH || q.size <= MIN_QUAD_SIZE) {
     q.bodyIndex = -1;
     return;
@@ -336,21 +554,21 @@ function insertBody(
   const midX = q.x + half;
   const midY = q.y + half;
 
-  const insertIntoChild = (idx: number, px: number, py: number) => {
+  const insertIntoChild = (idx: number, px: number, py: number, cId: string | null) => {
     const east = px >= midX;
     const south = py >= midY;
     if (!east && !south) {
       if (!q.nw) q.nw = createQuadNode(q.x, q.y, half);
-      insertBody(q.nw, idx, px, py, nodes, depth + 1);
+      insertBody(q.nw, idx, px, py, cId, nodes, depth + 1);
     } else if (east && !south) {
       if (!q.ne) q.ne = createQuadNode(midX, q.y, half);
-      insertBody(q.ne, idx, px, py, nodes, depth + 1);
+      insertBody(q.ne, idx, px, py, cId, nodes, depth + 1);
     } else if (!east && south) {
       if (!q.sw) q.sw = createQuadNode(q.x, midY, half);
-      insertBody(q.sw, idx, px, py, nodes, depth + 1);
+      insertBody(q.sw, idx, px, py, cId, nodes, depth + 1);
     } else {
       if (!q.se) q.se = createQuadNode(midX, midY, half);
-      insertBody(q.se, idx, px, py, nodes, depth + 1);
+      insertBody(q.se, idx, px, py, cId, nodes, depth + 1);
     }
   };
 
@@ -358,10 +576,15 @@ function insertBody(
     const existingIdx = q.bodyIndex;
     const existingNode = nodes[existingIdx];
     q.bodyIndex = -1;
-    insertIntoChild(existingIdx, existingNode.x, existingNode.y);
+    insertIntoChild(
+      existingIdx,
+      existingNode.x,
+      existingNode.y,
+      existingNode.communityId ?? null
+    );
   }
 
-  insertIntoChild(bodyIdx, bx, by);
+  insertIntoChild(bodyIdx, bx, by, commId);
 }
 
 export function buildQuadTree(nodes: PhysicsNode[]): QuadTreeNode | null {
@@ -385,7 +608,7 @@ export function buildQuadTree(nodes: PhysicsNode[]): QuadTreeNode | null {
 
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
-    insertBody(root, i, n.x, n.y, nodes, 0);
+    insertBody(root, i, n.x, n.y, n.communityId ?? null, nodes, 0);
   }
 
   return root;
@@ -397,7 +620,8 @@ function accumulateRepulsion(
   node: PhysicsNode,
   repelAlpha: number,
   thetaSq: number,
-  minDistSq: number
+  minDistSq: number,
+  crossCommunityMultiplier: number
 ): void {
   if (q.mass === 0) return;
   if (q.bodyIndex === bodyIdx) return;
@@ -408,8 +632,7 @@ function accumulateRepulsion(
 
   const leaf = !isInternal(q);
 
-  if (leaf || (q.size * q.size) < thetaSq * Math.max(distSq, minDistSq)) {
-    // Handle coincident bodies without NaN/Infinity
+  if (leaf || q.size * q.size < thetaSq * Math.max(distSq, minDistSq)) {
     if (distSq < 1e-6) {
       const angle = ((bodyIdx * 2654435761) % 360) * (Math.PI / 180);
       dx = Math.cos(angle);
@@ -420,21 +643,394 @@ function accumulateRepulsion(
     const safeDistSq = Math.max(distSq, minDistSq);
     const invDist = 1 / Math.sqrt(safeDistSq);
     const effectiveMass = leaf && q.bodyIndex === -1 ? Math.max(1, q.mass - 1) : q.mass;
-    const force = (repelAlpha * effectiveMass) / safeDistSq;
 
+    // Boost repulsion between nodes belonging to different sub-communities
+    let commBoost = 1.0;
+    if (
+      crossCommunityMultiplier !== 1.0 &&
+      node.communityId &&
+      q.communityId &&
+      node.communityId !== q.communityId
+    ) {
+      commBoost = crossCommunityMultiplier;
+    }
+
+    const force = (repelAlpha * effectiveMass * commBoost) / safeDistSq;
     node.vx += dx * invDist * force;
     node.vy += dy * invDist * force;
     return;
   }
 
-  if (q.nw) accumulateRepulsion(q.nw, bodyIdx, node, repelAlpha, thetaSq, minDistSq);
-  if (q.ne) accumulateRepulsion(q.ne, bodyIdx, node, repelAlpha, thetaSq, minDistSq);
-  if (q.sw) accumulateRepulsion(q.sw, bodyIdx, node, repelAlpha, thetaSq, minDistSq);
-  if (q.se) accumulateRepulsion(q.se, bodyIdx, node, repelAlpha, thetaSq, minDistSq);
+  if (q.nw) accumulateRepulsion(q.nw, bodyIdx, node, repelAlpha, thetaSq, minDistSq, crossCommunityMultiplier);
+  if (q.ne) accumulateRepulsion(q.ne, bodyIdx, node, repelAlpha, thetaSq, minDistSq, crossCommunityMultiplier);
+  if (q.sw) accumulateRepulsion(q.sw, bodyIdx, node, repelAlpha, thetaSq, minDistSq, crossCommunityMultiplier);
+  if (q.se) accumulateRepulsion(q.se, bodyIdx, node, repelAlpha, thetaSq, minDistSq, crossCommunityMultiplier);
 }
 
 // ---------------------------------------------------------------------------
-// 3. Single Physics Tick (Barnes-Hut + Adaptive Springs + Orphan Ring + Folder Gravity)
+// 5. Hard Node-Node Collision Resolution (O(N) Spatial Grid)
+// ---------------------------------------------------------------------------
+
+function resolveHardNodeCollisions(nodes: PhysicsNode[], padding = 22): void {
+  if (nodes.length < 2) return;
+
+  const cellSize = 64;
+  const grid = new Map<number, number[]>();
+  const hash = (cx: number, cy: number) => ((cx & 0xffff) << 16) | (cy & 0xffff);
+
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    const key = hash(Math.floor(n.x / cellSize), Math.floor(n.y / cellSize));
+    const bucket = grid.get(key);
+    if (bucket) bucket.push(i);
+    else grid.set(key, [i]);
+  }
+
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[i];
+    const rA = getNodePhysicsRadius(a);
+    const acx = Math.floor(a.x / cellSize);
+    const acy = Math.floor(a.y / cellSize);
+
+    for (let cx = acx - 1; cx <= acx + 1; cx++) {
+      for (let cy = acy - 1; cy <= acy + 1; cy++) {
+        const bucket = grid.get(hash(cx, cy));
+        if (!bucket) continue;
+        for (const j of bucket) {
+          if (j <= i) continue;
+          const b = nodes[j];
+          const minDist = rA + getNodePhysicsRadius(b) + padding;
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let distSq = dx * dx + dy * dy;
+          if (distSq >= minDist * minDist) continue;
+
+          if (distSq < 1e-6) {
+            const angle = ((i * 73856093 + j * 19349663) % 360) * (Math.PI / 180);
+            dx = Math.cos(angle);
+            dy = Math.sin(angle);
+            distSq = 1;
+          }
+
+          const dist = Math.sqrt(distSq);
+          const overlap = (minDist - dist) * 0.5;
+          const nx = (dx / dist) * overlap;
+          const ny = (dy / dist) * overlap;
+
+          if (!a.pinned && !b.pinned) {
+            a.x -= nx;
+            a.y -= ny;
+            b.x += nx;
+            b.y += ny;
+          } else if (!a.pinned) {
+            a.x -= nx * 2;
+            a.y -= ny * 2;
+          } else if (!b.pinned) {
+            b.x += nx * 2;
+            b.y += ny * 2;
+          }
+        }
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Community Centroid Repulsion Helper
+// ---------------------------------------------------------------------------
+
+function applyCommunityCentroidRepulsion(
+  nodes: PhysicsNode[],
+  alpha: number,
+  repelStrength: number
+): void {
+  const centroids = new Map<string, { sx: number; sy: number; count: number }>();
+  for (const n of nodes) {
+    if (!n.communityId) continue;
+    const entry = centroids.get(n.communityId);
+    if (entry) {
+      entry.sx += n.x;
+      entry.sy += n.y;
+      entry.count += 1;
+    } else {
+      centroids.set(n.communityId, { sx: n.x, sy: n.y, count: 1 });
+    }
+  }
+
+  if (centroids.size < 2) return;
+
+  const commList = Array.from(centroids.entries()).map(([id, c]) => ({
+    id,
+    cx: c.sx / c.count,
+    cy: c.sy / c.count,
+    count: c.count,
+    fx: 0,
+    fy: 0,
+  }));
+
+  const strength = Math.max(1200, repelStrength * 1.4) * alpha;
+  for (let i = 0; i < commList.length; i++) {
+    for (let j = i + 1; j < commList.length; j++) {
+      const a = commList[i];
+      const b = commList[j];
+      let dx = b.cx - a.cx;
+      let dy = b.cy - a.cy;
+      let distSq = dx * dx + dy * dy;
+      if (distSq < 1e-4) {
+        const angle = ((i * 137 + j * 53) % 360) * (Math.PI / 180);
+        dx = Math.cos(angle);
+        dy = Math.sin(angle);
+        distSq = 1;
+      }
+      const safeDistSq = Math.max(distSq, 900);
+      const dist = Math.sqrt(safeDistSq);
+      const weight = Math.sqrt(a.count * b.count);
+      const mag = (strength * weight) / safeDistSq;
+      const fx = (dx / dist) * mag;
+      const fy = (dy / dist) * mag;
+
+      a.fx -= fx;
+      a.fy -= fy;
+      b.fx += fx;
+      b.fy += fy;
+    }
+  }
+
+  const forceByComm = new Map<string, { fx: number; fy: number }>();
+  for (const c of commList) {
+    forceByComm.set(c.id, { fx: c.fx, fy: c.fy });
+  }
+
+  for (const n of nodes) {
+    if (n.pinned || !n.communityId) continue;
+    const f = forceByComm.get(n.communityId);
+    if (!f) continue;
+    n.vx += f.fx;
+    n.vy += f.fy;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Isolated Component Warmup & Collision-Free Circle Packing
+// ---------------------------------------------------------------------------
+
+function stepIsolatedComponent(
+  compNodes: PhysicsNode[],
+  compEdges: GraphEdge[],
+  alpha: number,
+  options: PhysicsOptions,
+  nodeMap: Map<string, PhysicsNode>
+): void {
+  const {
+    centerStrength,
+    repelStrength,
+    linkDistance,
+    theta = 0.75,
+    minDistSq = 100,
+  } = options;
+
+  // 1. Gentle local centripetal pull toward component origin (0, 0)
+  const localGravity = Math.max(0.008, centerStrength * 0.75);
+  for (const n of compNodes) {
+    if (n.pinned) continue;
+    n.vx -= n.x * localGravity * alpha;
+    n.vy -= n.y * localGravity * alpha;
+  }
+
+  // 2. Barnes-Hut repulsion with 2.0x boost across different sub-communities
+  const quadRoot = buildQuadTree(compNodes);
+  if (quadRoot) {
+    const repelAlpha = repelStrength * alpha;
+    const thetaSq = theta * theta;
+    for (let i = 0; i < compNodes.length; i++) {
+      const n = compNodes[i];
+      if (n.pinned) continue;
+      accumulateRepulsion(quadRoot, i, n, repelAlpha, thetaSq, minDistSq, 2.0);
+    }
+  }
+
+  // 3. Sub-community centroid repulsion
+  applyCommunityCentroidRepulsion(compNodes, alpha, repelStrength);
+
+  // 4. Community-weighted springs
+  for (const edge of compEdges) {
+    const src = nodeMap.get(edge.source);
+    const tgt = nodeMap.get(edge.target);
+    if (!src || !tgt) continue;
+
+    const degA = Math.max(1, src.degree || 1);
+    const degB = Math.max(1, tgt.degree || 1);
+    const sameCommunity =
+      src.communityId !== undefined &&
+      tgt.communityId !== undefined &&
+      src.communityId === tgt.communityId;
+
+    let targetDist: number;
+    let communityFactor: number;
+
+    if (sameCommunity) {
+      // Compact, tight cluster blooms for intra-community links
+      targetDist = degA === 1 || degB === 1 ? linkDistance * 0.55 : linkDistance * 0.65;
+      communityFactor = 1.4;
+    } else if (src.communityId && tgt.communityId) {
+      // Long, loose bridge links between different sub-communities
+      targetDist = linkDistance * 2.5;
+      communityFactor = 0.15;
+    } else {
+      targetDist = degA === 1 || degB === 1 ? linkDistance * 0.55 : linkDistance * 0.85;
+      communityFactor = 1.0;
+    }
+
+    const dx = tgt.x - src.x;
+    const dy = tgt.y - src.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1e-6) continue;
+
+    const displacement = dist - targetDist;
+    const baseStrength = (edge.type === 'tag' ? 0.14 : 0.19) * communityFactor;
+    const adaptiveStrength = (baseStrength / Math.sqrt(Math.min(degA, degB))) * alpha;
+    const fMag = displacement * adaptiveStrength;
+    const fx = (dx / dist) * fMag;
+    const fy = (dy / dist) * fMag;
+
+    if (!src.pinned) {
+      src.vx += fx;
+      src.vy += fy;
+    }
+    if (!tgt.pinned) {
+      tgt.vx -= fx;
+      tgt.vy -= fy;
+    }
+  }
+
+  // 5. Velocity integration
+  const damping = 0.74;
+  const maxStep = 24;
+  for (const n of compNodes) {
+    if (n.pinned) continue;
+    if (!Number.isFinite(n.vx)) n.vx = 0;
+    if (!Number.isFinite(n.vy)) n.vy = 0;
+    n.vx *= damping;
+    n.vy *= damping;
+    n.x += Math.max(-maxStep, Math.min(maxStep, n.vx));
+    n.y += Math.max(-maxStep, Math.min(maxStep, n.vy));
+  }
+
+  // 6. Hard node-node collision resolution
+  resolveHardNodeCollisions(compNodes, 22);
+}
+
+interface PlacedCircle {
+  x: number;
+  y: number;
+  r: number;
+}
+
+function circleFits(
+  cx: number,
+  cy: number,
+  r: number,
+  placed: PlacedCircle[],
+  gap: number
+): boolean {
+  for (let j = 0; j < placed.length; j++) {
+    const p = placed[j];
+    const minDist = r + p.r + gap - 1e-4;
+    const dx = cx - p.x;
+    const dy = cy - p.y;
+    if (dx * dx + dy * dy < minDist * minDist) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Collision-free circle packing: places each island closest to (0, 0) such that
+ * dist(C_i, C_j) >= R_i + R_j + islandGap holds strictly for all j < i.
+ */
+export function packIslands(
+  radii: number[],
+  islandGap: number
+): Array<{ x: number; y: number }> {
+  const placed: PlacedCircle[] = [];
+
+  for (let i = 0; i < radii.length; i++) {
+    const r = radii[i];
+    if (i === 0) {
+      placed.push({ x: 0, y: 0, r });
+      continue;
+    }
+
+    let bestX = 0;
+    let bestY = 0;
+    let bestDistSq = Infinity;
+
+    const consider = (cx: number, cy: number) => {
+      const dSq = cx * cx + cy * cy;
+      if (dSq >= bestDistSq) return;
+      if (circleFits(cx, cy, r, placed, islandGap)) {
+        bestDistSq = dSq;
+        bestX = cx;
+        bestY = cy;
+      }
+    };
+
+    // 1. Tangent candidates touching pairs of already placed circles
+    for (let a = 0; a < placed.length; a++) {
+      const ca = placed[a];
+      const ra = ca.r + r + islandGap;
+
+      // Also sample 12 angles directly around circle a
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2 + i * 0.37;
+        consider(ca.x + Math.cos(ang) * ra, ca.y + Math.sin(ang) * ra);
+      }
+
+      for (let b = a + 1; b < placed.length; b++) {
+        const cb = placed[b];
+        const rb = cb.r + r + islandGap;
+        const dx = cb.x - ca.x;
+        const dy = cb.y - ca.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 1e-6 || d > ra + rb || d < Math.abs(ra - rb)) continue;
+
+        const ex = dx / d;
+        const ey = dy / d;
+        const xOff = (ra * ra - rb * rb + d * d) / (2 * d);
+        const hSq = Math.max(0, ra * ra - xOff * xOff);
+        const h = Math.sqrt(hSq);
+
+        consider(ca.x + xOff * ex - h * ey, ca.y + xOff * ey + h * ex);
+        consider(ca.x + xOff * ex + h * ey, ca.y + xOff * ey - h * ex);
+      }
+    }
+
+    // 2. Guaranteed golden-angle spiral fallback if tangent search didn't find a fit
+    if (!Number.isFinite(bestDistSq)) {
+      let step = 1;
+      while (step < 4000) {
+        const ang = step * 2.399963229728653;
+        const dist = (r + islandGap) + step * 18;
+        const cx = Math.cos(ang) * dist;
+        const cy = Math.sin(ang) * dist;
+        if (circleFits(cx, cy, r, placed, islandGap)) {
+          bestX = cx;
+          bestY = cy;
+          break;
+        }
+        step++;
+      }
+    }
+
+    placed.push({ x: bestX, y: bestY, r });
+  }
+
+  return placed.map((p) => ({ x: p.x, y: p.y }));
+}
+
+// ---------------------------------------------------------------------------
+// 8. Live Physics Tick (Island Home-Center Gravity + Island Collision Separation)
 // ---------------------------------------------------------------------------
 
 export function getTopLevelFolder(node: Pick<GraphNode, 'folder' | 'path' | 'type'>): string {
@@ -447,6 +1043,93 @@ export function getTopLevelFolder(node: Pick<GraphNode, 'folder' | 'path' | 'typ
   const p = (node.path ?? '').trim();
   const slash = p.indexOf('/');
   return slash === -1 ? '' : p.slice(0, slash);
+}
+
+function enforceIslandSeparation(
+  islands: ComponentIsland[],
+  nodeMap: Map<string, PhysicsNode>,
+  islandGap: number
+): void {
+  if (islands.length < 2) return;
+
+  // Measure current live centroids and radii for each island
+  const live = islands.map((isl) => {
+    let sx = 0;
+    let sy = 0;
+    let count = 0;
+    for (const id of isl.nodeIds) {
+      const n = nodeMap.get(id);
+      if (!n) continue;
+      sx += n.x;
+      sy += n.y;
+      count++;
+    }
+    const cx = count > 0 ? sx / count : isl.homeX;
+    const cy = count > 0 ? sy / count : isl.homeY;
+    let maxR = isl.radius;
+    for (const id of isl.nodeIds) {
+      const n = nodeMap.get(id);
+      if (!n) continue;
+      const dist = Math.hypot(n.x - cx, n.y - cy) + getNodePhysicsRadius(n) + 12;
+      if (dist > maxR) maxR = dist;
+    }
+    return { isl, cx, cy, r: maxR };
+  });
+
+  const minGap = islandGap * 0.6;
+  for (let i = 0; i < live.length; i++) {
+    for (let j = i + 1; j < live.length; j++) {
+      const a = live[i];
+      const b = live[j];
+      const minDist = a.r + b.r + minGap;
+      let dx = b.cx - a.cx;
+      let dy = b.cy - a.cy;
+      let distSq = dx * dx + dy * dy;
+      if (distSq >= minDist * minDist) continue;
+
+      if (distSq < 1e-6) {
+        const ang = ((i * 97 + j * 43) % 360) * (Math.PI / 180);
+        dx = Math.cos(ang);
+        dy = Math.sin(ang);
+        distSq = 1;
+      }
+
+      const dist = Math.sqrt(distSq);
+      const push = (minDist - dist) * 0.5;
+      const px = (dx / dist) * push;
+      const py = (dy / dist) * push;
+
+      a.isl.homeX -= px;
+      a.isl.homeY -= py;
+      b.isl.homeX += px;
+      b.isl.homeY += py;
+      a.cx -= px;
+      a.cy -= py;
+      b.cx += px;
+      b.cy += py;
+
+      for (const id of a.isl.nodeIds) {
+        const n = nodeMap.get(id);
+        if (!n) continue;
+        n.homeX = a.isl.homeX;
+        n.homeY = a.isl.homeY;
+        if (!n.pinned) {
+          n.x -= px;
+          n.y -= py;
+        }
+      }
+      for (const id of b.isl.nodeIds) {
+        const n = nodeMap.get(id);
+        if (!n) continue;
+        n.homeX = b.isl.homeX;
+        n.homeY = b.isl.homeY;
+        if (!n.pinned) {
+          n.x += px;
+          n.y += py;
+        }
+      }
+    }
+  }
 }
 
 export function stepPhysics(
@@ -468,11 +1151,13 @@ export function stepPhysics(
     folderStrength = 0.035,
     localMode = false,
     activeNotePath = null,
+    islands,
   } = options;
 
+  const islandGap = computeScaledIslandGap(repelStrength, options.islandGap);
   const map = nodeMap ?? new Map(nodes.map((n) => [n.id, n]));
 
-  // 3.1 Estimate radius of connected clusters for the orphan outer ring
+  // 8.1 Compute connected extent for the orphan outer ring
   let connectedMaxR = 0;
   let connectedCount = 0;
   for (const n of nodes) {
@@ -484,16 +1169,16 @@ export function stepPhysics(
   }
   const orphanRingRadius =
     connectedCount > 0
-      ? Math.max(180, connectedMaxR * 1.18 + 85)
+      ? Math.max(180, connectedMaxR + 140)
       : Math.max(140, Math.sqrt(nodes.length) * 28);
 
-  // 3.2 Centripetal force (connected nodes) & Orphan outer ring force (degree === 0)
+  // 8.2 Home-Center gravity for island nodes (NEVER crush islands back to (0, 0)!)
+  //     and radial outer ring force for orphans
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
     if (n.pinned) continue;
 
     if ((n.degree || 0) === 0 && !localMode) {
-      // Gently pull/push orphans onto the outer ring outside connected clusters
       const r = Math.hypot(n.x, n.y);
       if (r < 1e-4) {
         const angle = i * 2.399963229728653;
@@ -505,6 +1190,10 @@ export function stepPhysics(
         n.vx += (n.x / r) * ringForce;
         n.vy += (n.y / r) * ringForce;
       }
+    } else if (!localMode && n.homeX !== undefined && n.homeY !== undefined) {
+      const gravity = centerStrength * 0.9;
+      n.vx += (n.homeX - n.x) * gravity * alpha;
+      n.vy += (n.homeY - n.y) * gravity * alpha;
     } else {
       const gravity =
         n.id === activeNotePath && localMode ? centerStrength * 2.8 : centerStrength;
@@ -513,7 +1202,7 @@ export function stepPhysics(
     }
   }
 
-  // 3.3 Barnes-Hut Quadtree Global Repulsion (O(N log N))
+  // 8.3 Barnes-Hut Quadtree Global Repulsion (community-aware)
   const quadRoot = buildQuadTree(nodes);
   if (quadRoot) {
     const repelAlpha = repelStrength * alpha;
@@ -521,11 +1210,11 @@ export function stepPhysics(
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
       if (n.pinned) continue;
-      accumulateRepulsion(quadRoot, i, n, repelAlpha, thetaSq, minDistSq);
+      accumulateRepulsion(quadRoot, i, n, repelAlpha, thetaSq, minDistSq, 1.8);
     }
   }
 
-  // 3.4 Adaptive Degree-Weighted Spring Force along edges
+  // 8.4 Community-weighted adaptive spring force along edges
   for (const edge of edges) {
     const src = map.get(edge.source);
     const tgt = map.get(edge.target);
@@ -533,12 +1222,28 @@ export function stepPhysics(
 
     const degA = Math.max(1, src.degree || 1);
     const degB = Math.max(1, tgt.degree || 1);
+    const sameCommunity =
+      src.communityId !== undefined &&
+      tgt.communityId !== undefined &&
+      src.communityId === tgt.communityId;
 
-    let targetDist = linkDistance * 0.85;
-    if (degA === 1 || degB === 1) {
-      targetDist = linkDistance * 0.45;
-    } else if (degA > 5 && degB > 5) {
-      targetDist = linkDistance * 1.45;
+    let targetDist: number;
+    let communityFactor: number;
+
+    if (sameCommunity) {
+      targetDist = degA === 1 || degB === 1 ? linkDistance * 0.55 : linkDistance * 0.65;
+      communityFactor = 1.4;
+    } else if (src.communityId && tgt.communityId) {
+      targetDist = linkDistance * 2.5;
+      communityFactor = 0.15;
+    } else {
+      targetDist =
+        degA === 1 || degB === 1
+          ? linkDistance * 0.45
+          : degA > 5 && degB > 5
+            ? linkDistance * 1.45
+            : linkDistance * 0.85;
+      communityFactor = 1.0;
     }
 
     const dx = tgt.x - src.x;
@@ -547,8 +1252,7 @@ export function stepPhysics(
     if (dist < 1e-6) continue;
 
     const displacement = dist - targetDist;
-    // Hub damping: small clusters pull tightly; giant hubs/tags do not collapse the graph
-    const baseStrength = edge.type === 'tag' ? 0.14 : 0.19;
+    const baseStrength = (edge.type === 'tag' ? 0.14 : 0.19) * communityFactor;
     const adaptiveStrength = (baseStrength / Math.sqrt(Math.min(degA, degB))) * alpha;
     const fMag = displacement * adaptiveStrength;
     const fx = (dx / dist) * fMag;
@@ -564,7 +1268,7 @@ export function stepPhysics(
     }
   }
 
-  // 3.5 Optional Top-Level Folder Gravitation
+  // 8.5 Optional Top-Level Folder Gravitation
   if (groupByFolder) {
     const folderSums = new Map<string, { sx: number; sy: number; count: number }>();
     for (const n of nodes) {
@@ -593,7 +1297,7 @@ export function stepPhysics(
     }
   }
 
-  // 3.6 Velocity Integration, Damping & NaN Guard
+  // 8.6 Velocity Integration, Damping & NaN Guard
   const damping = 0.76;
   const maxStep = 24;
   for (const n of nodes) {
@@ -605,10 +1309,16 @@ export function stepPhysics(
     n.x += Math.max(-maxStep, Math.min(maxStep, n.vx));
     n.y += Math.max(-maxStep, Math.min(maxStep, n.vy));
   }
+
+  // 8.7 Hard node-node collision resolution & island bounding-circle separation
+  resolveHardNodeCollisions(nodes, 20);
+  if (islands && islands.length > 1 && !localMode) {
+    enforceIslandSeparation(islands, map, islandGap);
+  }
 }
 
 // ---------------------------------------------------------------------------
-// 4. Headless Warmup Pre-Layout (Simulated Annealing)
+// 9. 2-Stage Island Warmup Pre-Layout (Isolated Components + Circle Packing)
 // ---------------------------------------------------------------------------
 
 export interface WarmupOptions extends PhysicsOptions {
@@ -617,39 +1327,265 @@ export interface WarmupOptions extends PhysicsOptions {
   initialAlpha?: number;
 }
 
+export interface IslandWarmupResult {
+  alpha: number;
+  islands: ComponentIsland[];
+  maxIslandExtent: number;
+}
+
+/**
+ * 2-stage collision-free island layout:
+ * 1. Decompose connected nodes into connected components and detect sub-communities (> 8 nodes).
+ * 2. Pre-place sub-communities into separated sectors and run isolated warmup per component.
+ * 3. Pack component bounding circles collision-free around (0, 0).
+ * 4. Place orphans calmly on an outer ring starting at maxIslandExtent + 140.
+ */
+export function runIslandWarmupLayout(
+  nodes: PhysicsNode[],
+  edges: GraphEdge[],
+  options: WarmupOptions
+): IslandWarmupResult {
+  if (nodes.length === 0) {
+    return { alpha: ALPHA_MIN, islands: [], maxIslandExtent: 0 };
+  }
+
+  const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const maxTimeMs = options.maxTimeMs ?? 300;
+  const maxTicks = options.maxTicks ?? 160;
+  const islandGap = computeScaledIslandGap(options.repelStrength, options.islandGap);
+  const localMode = options.localMode ?? false;
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+
+  // Local mode: single centered simulation around activeNotePath
+  if (localMode) {
+    let alpha = options.initialAlpha ?? 1.0;
+    const decay = 0.97;
+    for (let tick = 0; tick < Math.min(maxTicks, 120); tick++) {
+      if (alpha <= ALPHA_MIN) break;
+      stepPhysics(nodes, edges, alpha, options, nodeMap);
+      alpha *= decay;
+    }
+    return { alpha: Math.max(alpha, ALPHA_MIN), islands: [], maxIslandExtent: 0 };
+  }
+
+  // Step 1: Decompose connected nodes into connected components
+  const connectedNodes = nodes.filter((n) => (n.degree || 0) > 0);
+  const orphanNodes = nodes.filter((n) => (n.degree || 0) === 0);
+
+  for (const o of orphanNodes) {
+    o.componentId = -1;
+    o.communityId = undefined;
+    o.homeX = undefined;
+    o.homeY = undefined;
+  }
+
+  const adj = buildAdjacency(connectedNodes, edges);
+  const components = findConnectedComponents(connectedNodes, edges);
+
+  // Partition edges by component
+  const compIndexByNode = new Map<string, number>();
+  components.forEach((comp, idx) => {
+    for (const id of comp) compIndexByNode.set(id, idx);
+  });
+
+  const edgesByComp: GraphEdge[][] = components.map(() => []);
+  for (const e of edges) {
+    const ci = compIndexByNode.get(e.source);
+    if (ci !== undefined && ci === compIndexByNode.get(e.target)) {
+      edgesByComp[ci].push(e);
+    }
+  }
+
+  // Step 2 & 3: Sub-community detection, sector pre-placement & isolated warmup per component
+  const rawIslands: Array<{
+    compNodes: PhysicsNode[];
+    nodeIds: string[];
+    radius: number;
+  }> = [];
+
+  for (let ci = 0; ci < components.length; ci++) {
+    const compIds = components[ci];
+    const compNodes: PhysicsNode[] = [];
+    for (const id of compIds) {
+      const n = nodeMap.get(id);
+      if (n) compNodes.push(n);
+    }
+
+    // Detect sub-communities (> 8 nodes -> 18 iterations Label Propagation)
+    const commMap = detectSubCommunities(compIds, adj, `c${ci}`, 18);
+    const nodesByComm = new Map<string, PhysicsNode[]>();
+    for (const n of compNodes) {
+      const cid = commMap.get(n.id) ?? `c${ci}:0`;
+      n.communityId = cid;
+      const list = nodesByComm.get(cid);
+      if (list) list.push(n);
+      else nodesByComm.set(cid, [n]);
+    }
+
+    // Sector pre-placement by communityId (eliminates topological tangling)
+    const commEntries = Array.from(nodesByComm.entries()).sort(
+      (a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])
+    );
+
+    if (commEntries.length === 1) {
+      const list = commEntries[0][1];
+      const baseR = Math.max(24, Math.sqrt(list.length) * 26);
+      list.forEach((n, idx) => {
+        const ang = idx * 2.399963229728653;
+        const r = Math.sqrt((idx + 0.5) / list.length) * baseR;
+        n.x = Math.cos(ang) * r;
+        n.y = Math.sin(ang) * r;
+        n.vx = 0;
+        n.vy = 0;
+      });
+    } else {
+      const k = commEntries.length;
+      const sectorR = Math.max(130, Math.sqrt(compNodes.length) * 34 + k * 14);
+      commEntries.forEach(([, list], cIdx) => {
+        const sectorAngle =
+          k <= 8
+            ? (cIdx / k) * Math.PI * 2
+            : cIdx * 2.399963229728653;
+        const ringDist =
+          k <= 8 ? sectorR : Math.sqrt((cIdx + 0.5) / k) * sectorR * 1.25;
+        const scx = Math.cos(sectorAngle) * ringDist;
+        const scy = Math.sin(sectorAngle) * ringDist;
+        const localJitterR = Math.min(35, 16 + Math.sqrt(list.length) * 8);
+
+        list.forEach((n, idx) => {
+          const ang = idx * 2.399963229728653;
+          const r = Math.sqrt((idx + 0.5) / list.length) * localJitterR;
+          n.x = scx + Math.cos(ang) * r;
+          n.y = scy + Math.sin(ang) * r;
+          n.vx = 0;
+          n.vy = 0;
+        });
+      });
+    }
+
+    // Isolated warmup for this component
+    const compNodeMap = new Map(compNodes.map((n) => [n.id, n]));
+    const compEdges = edgesByComp[ci];
+    let alpha = options.initialAlpha ?? 1.0;
+    const decay = compNodes.length > 200 ? 0.968 : 0.975;
+    const compTicks = compNodes.length <= 2 ? 30 : maxTicks;
+
+    for (let tick = 0; tick < compTicks; tick++) {
+      if (alpha <= ALPHA_MIN) break;
+      stepIsolatedComponent(compNodes, compEdges, alpha, options, compNodeMap);
+      alpha *= decay;
+
+      if ((tick & 7) === 7 && tick >= 24) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (now - startTime >= maxTimeMs) {
+          break;
+        }
+      }
+    }
+
+    // Center component around (0, 0)
+    let sx = 0;
+    let sy = 0;
+    for (const n of compNodes) {
+      sx += n.x;
+      sy += n.y;
+    }
+    const mx = sx / compNodes.length;
+    const my = sy / compNodes.length;
+    let maxDist = 0;
+    for (const n of compNodes) {
+      n.x -= mx;
+      n.y -= my;
+      n.vx = 0;
+      n.vy = 0;
+      const d = Math.hypot(n.x, n.y) + getNodePhysicsRadius(n);
+      if (d > maxDist) maxDist = d;
+    }
+
+    const componentRadius = maxDist + 25;
+    rawIslands.push({ compNodes, nodeIds: compIds, radius: componentRadius });
+  }
+
+  // Step 4: Sort descending by radius & collision-free circle packing
+  rawIslands.sort((a, b) => b.radius - a.radius || b.nodeIds.length - a.nodeIds.length);
+  const packedCenters = packIslands(
+    rawIslands.map((isl) => isl.radius),
+    islandGap
+  );
+
+  const islands: ComponentIsland[] = [];
+  let maxIslandExtent = 0;
+
+  for (let i = 0; i < rawIslands.length; i++) {
+    const raw = rawIslands[i];
+    const center = packedCenters[i];
+    for (const n of raw.compNodes) {
+      n.x += center.x;
+      n.y += center.y;
+      n.homeX = center.x;
+      n.homeY = center.y;
+      n.componentId = i;
+    }
+    const extent = Math.hypot(center.x, center.y) + raw.radius;
+    if (extent > maxIslandExtent) maxIslandExtent = extent;
+
+    islands.push({
+      id: i,
+      nodeIds: raw.nodeIds,
+      homeX: center.x,
+      homeY: center.y,
+      radius: raw.radius,
+    });
+  }
+
+  // Step 5: Arrange orphan nodes calmly in an outer ring / spiral beyond maxIslandExtent + 140
+  if (orphanNodes.length > 0) {
+    const baseOrphanR = Math.max(180, maxIslandExtent + 140);
+    const spacing = 36;
+    let placedOrphans = 0;
+    let ringIdx = 0;
+
+    while (placedOrphans < orphanNodes.length) {
+      const r = baseOrphanR + ringIdx * spacing;
+      const circumference = 2 * Math.PI * r;
+      const capacity = Math.max(8, Math.floor(circumference / spacing));
+      const countInRing = Math.min(capacity, orphanNodes.length - placedOrphans);
+      const angleOffset = (ringIdx * 0.6180339887) * Math.PI * 2;
+
+      for (let k = 0; k < countInRing; k++) {
+        const o = orphanNodes[placedOrphans++];
+        const ang = angleOffset + (k / countInRing) * Math.PI * 2;
+        o.x = Math.cos(ang) * r;
+        o.y = Math.sin(ang) * r;
+        o.vx = 0;
+        o.vy = 0;
+      }
+      ringIdx++;
+    }
+  }
+
+  return {
+    alpha: 0.08,
+    islands,
+    maxIslandExtent,
+  };
+}
+
+/**
+ * Backward-compatible wrapper returning remaining alpha after island warmup layout.
+ */
 export function runWarmupLayout(
   nodes: PhysicsNode[],
   edges: GraphEdge[],
   options: WarmupOptions
 ): number {
-  if (nodes.length === 0) return ALPHA_MIN;
-
-  const maxTicks = options.maxTicks ?? 150;
-  const maxTimeMs = options.maxTimeMs ?? 250;
-  let alpha = options.initialAlpha ?? 1.0;
-  const decay = nodes.length > 400 ? 0.965 : 0.972;
-
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-  const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
-
-  for (let tick = 0; tick < maxTicks; tick++) {
-    if (alpha <= ALPHA_MIN) break;
-    stepPhysics(nodes, edges, alpha, options, nodeMap);
-    alpha *= decay;
-
-    if ((tick & 7) === 7) {
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (now - startTime >= maxTimeMs) {
-        break;
-      }
-    }
-  }
-
-  return Math.max(alpha, ALPHA_MIN);
+  const result = runIslandWarmupLayout(nodes, edges, options);
+  return result.alpha;
 }
 
 // ---------------------------------------------------------------------------
-// 5. Initial Node Placement (Connected center spiral, Orphans outer ring)
+// 10. Initial Node Placement
 // ---------------------------------------------------------------------------
 
 export function initializeNodePositions(
@@ -661,7 +1597,7 @@ export function initializeNodePositions(
   const connectedCount = nodes.filter((n) => (n.degree || 0) > 0).length;
   const orphanCount = nodes.length - connectedCount;
   const innerRadius = Math.min(480, 60 + Math.sqrt(Math.max(1, connectedCount)) * 24);
-  const outerRadius = Math.max(innerRadius + 110, 220);
+  const outerRadius = Math.max(innerRadius + 140, 240);
 
   let connectedIdx = 0;
   let orphanIdx = 0;
@@ -709,7 +1645,7 @@ export function initializeNodePositions(
 }
 
 // ---------------------------------------------------------------------------
-// 6. Automatic Cluster Coloring (Connected Components + Label Propagation)
+// 11. Automatic Cluster Coloring (Component + Sub-Community Aware)
 // ---------------------------------------------------------------------------
 
 function hashString(str: string): number {
@@ -722,11 +1658,12 @@ function hashString(str: string): number {
 }
 
 /**
- * Assigns a harmonious palette color to every connected node based on its cluster.
+ * Assigns a harmonious palette color to every connected node based on its component
+ * and sub-community (`communityId`).
  * - Orphans (degree === 0) are omitted so they keep the neutral/muted default color.
- * - In `'tags'` mode, notes inherit the color of their primary connected tag cluster.
- * - In `'links'` / `'both'` modes, finds connected components and runs deterministic
- *   label propagation on large components (> 16 nodes) to distinguish sub-clusters.
+ * - In `'tags'` mode, notes inherit the color of their primary connected tag hub.
+ * - In `'links'` / `'both'` modes, components with > 8 nodes use 18-iteration Label
+ *   Propagation so distinct sub-communities inside a large component receive distinct colors.
  */
 export function computeClusterColors(
   nodes: GraphNode[],
@@ -736,20 +1673,10 @@ export function computeClusterColors(
   const colorMap = new Map<string, string>();
   if (nodes.length === 0) return colorMap;
 
-  const adj = new Map<string, string[]>();
+  const adj = buildAdjacency(nodes, edges);
   const nodeById = new Map<string, GraphNode>();
-  for (const n of nodes) {
-    nodeById.set(n.id, n);
-    adj.set(n.id, []);
-  }
-  for (const e of edges) {
-    if (!adj.has(e.source) || !adj.has(e.target)) continue;
-    adj.get(e.source)!.push(e.target);
-    adj.get(e.target)!.push(e.source);
-  }
+  for (const n of nodes) nodeById.set(n.id, n);
 
-  // In 'tags' mode, color each tag hub deterministically and color notes by their
-  // most specific (lowest-degree) connected tag so topic clusters stand out cleanly.
   if (linkMode === 'tags') {
     const tagColors = new Map<string, string>();
     for (const n of nodes) {
@@ -781,83 +1708,23 @@ export function computeClusterColors(
     return colorMap;
   }
 
-  // Connected components BFS
-  const visited = new Set<string>();
-  const components: string[][] = [];
-
-  for (const n of nodes) {
-    if ((n.degree || 0) === 0 || visited.has(n.id)) continue;
-    const comp: string[] = [];
-    const queue: string[] = [n.id];
-    visited.add(n.id);
-    while (queue.length > 0) {
-      const curr = queue.shift()!;
-      comp.push(curr);
-      for (const nb of adj.get(curr) ?? []) {
-        if (!visited.has(nb)) {
-          visited.add(nb);
-          queue.push(nb);
-        }
-      }
-    }
-    components.push(comp);
-  }
-
-  // Sort components by size descending for stable color assignment
-  components.sort((a, b) => b.length - a.length || a[0].localeCompare(b[0]));
-
+  const components = findConnectedComponents(nodes, edges);
   let nextColorIdx = 0;
-  for (const comp of components) {
-    if (comp.length <= 16) {
-      const col = CLUSTER_PALETTE[nextColorIdx % CLUSTER_PALETTE.length];
-      nextColorIdx++;
-      for (const id of comp) {
-        colorMap.set(id, col);
-      }
-    } else {
-      // Deterministic label propagation to reveal sub-communities inside giant components
-      const labels = new Map<string, string>();
-      for (const id of comp) labels.set(id, id);
 
-      const sortedComp = [...comp].sort();
-      for (let iter = 0; iter < 8; iter++) {
-        let changed = false;
-        for (const id of sortedComp) {
-          const neighbors = adj.get(id) ?? [];
-          if (neighbors.length === 0) continue;
-          const counts = new Map<string, number>();
-          for (const nb of neighbors) {
-            const lbl = labels.get(nb);
-            if (!lbl) continue;
-            counts.set(lbl, (counts.get(lbl) ?? 0) + 1);
-          }
-          let bestLabel = labels.get(id)!;
-          let bestCount = -1;
-          for (const [lbl, cnt] of counts.entries()) {
-            if (cnt > bestCount || (cnt === bestCount && lbl < bestLabel)) {
-              bestCount = cnt;
-              bestLabel = lbl;
-            }
-          }
-          if (bestLabel !== labels.get(id)) {
-            labels.set(id, bestLabel);
-            changed = true;
-          }
-        }
-        if (!changed) break;
-      }
+  for (let ci = 0; ci < components.length; ci++) {
+    const comp = components[ci];
+    const commMap = detectSubCommunities(comp, adj, `c${ci}`, 18);
+    const commToColor = new Map<string, string>();
 
-      const labelToColor = new Map<string, string>();
-      for (const id of comp) {
-        const lbl = labels.get(id)!;
-        let col = labelToColor.get(lbl);
-        if (!col) {
-          col = CLUSTER_PALETTE[nextColorIdx % CLUSTER_PALETTE.length];
-          nextColorIdx++;
-          labelToColor.set(lbl, col);
-        }
-        colorMap.set(id, col);
+    for (const id of comp) {
+      const cid = commMap.get(id) ?? `c${ci}:0`;
+      let col = commToColor.get(cid);
+      if (!col) {
+        col = CLUSTER_PALETTE[nextColorIdx % CLUSTER_PALETTE.length];
+        nextColorIdx++;
+        commToColor.set(cid, col);
       }
+      colorMap.set(id, col);
     }
   }
 

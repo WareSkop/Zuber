@@ -4,7 +4,10 @@ import {
   buildQuadTree,
   computeClusterColors,
   filterGraphData,
+  getConnectedSubgraph,
+  getNodePhysicsRadius,
   initializeNodePositions,
+  runIslandWarmupLayout,
   runWarmupLayout,
   stepPhysics,
   type PhysicsNode,
@@ -326,5 +329,210 @@ describe('Automatic Cluster Coloring', () => {
     expect(colors.get('b1')).toBe(colors.get('b2'));
     expect(colors.get('a1')).not.toBe(colors.get('b1'));
     expect(colors.has('orphan')).toBe(false);
+  });
+});
+
+describe('Component Circle Packing, Sub-Community Separation & Transitive Subgraph', () => {
+  function buildFourDisconnectedComponents() {
+    const sizes = [10, 8, 7, 6];
+    const nodes: PhysicsNode[] = [];
+    const edges: GraphEdge[] = [];
+
+    sizes.forEach((size, compIdx) => {
+      for (let i = 0; i < size; i++) {
+        nodes.push(makePhysicsNode(`comp${compIdx}_n${i}`, 0, 0, 2));
+      }
+      for (let i = 0; i < size; i++) {
+        const next = (i + 1) % size;
+        edges.push({
+          source: `comp${compIdx}_n${i}`,
+          target: `comp${compIdx}_n${next}`,
+          type: 'wikilink',
+        });
+        // Add hub chord for realistic cluster density
+        if (i > 1 && i < size - 1) {
+          edges.push({
+            source: `comp${compIdx}_n0`,
+            target: `comp${compIdx}_n${i}`,
+            type: 'wikilink',
+          });
+        }
+      }
+    });
+
+    // Recompute degrees accurately
+    const deg = new Map<string, number>();
+    for (const e of edges) {
+      deg.set(e.source, (deg.get(e.source) ?? 0) + 1);
+      deg.set(e.target, (deg.get(e.target) ?? 0) + 1);
+    }
+    for (const n of nodes) n.degree = deg.get(n.id) ?? 0;
+
+    return { nodes, edges };
+  }
+
+  function measureBoundingCircle(ids: string[], nodeMap: Map<string, PhysicsNode>) {
+    let sx = 0;
+    let sy = 0;
+    for (const id of ids) {
+      const n = nodeMap.get(id)!;
+      sx += n.x;
+      sy += n.y;
+    }
+    const cx = sx / ids.length;
+    const cy = sy / ids.length;
+    let maxR = 0;
+    for (const id of ids) {
+      const n = nodeMap.get(id)!;
+      const d = Math.hypot(n.x - cx, n.y - cy) + getNodePhysicsRadius(n);
+      if (d > maxR) maxR = d;
+    }
+    return { cx, cy, r: maxR };
+  }
+
+  it('Test 1 (No Island Overlap): packs 4 disconnected components with strictly non-overlapping bounding circles', () => {
+    const { nodes, edges } = buildFourDisconnectedComponents();
+    const res = runIslandWarmupLayout(nodes, edges, {
+      centerStrength: 0.018,
+      repelStrength: 2400,
+      linkDistance: 100,
+      maxTicks: 150,
+      maxTimeMs: 300,
+    });
+
+    expect(res.islands).toHaveLength(4);
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+
+    for (let i = 0; i < res.islands.length; i++) {
+      for (let j = i + 1; j < res.islands.length; j++) {
+        const a = measureBoundingCircle(res.islands[i].nodeIds, nodeMap);
+        const b = measureBoundingCircle(res.islands[j].nodeIds, nodeMap);
+        const dist = Math.hypot(a.cx - b.cx, a.cy - b.cy);
+        expect(dist).toBeGreaterThanOrEqual(a.r + b.r);
+      }
+    }
+  });
+
+  it('Test 2 (Sub-Community Separation): separates two 8-node cliques connected by a single bridge edge', () => {
+    const nodes: PhysicsNode[] = [];
+    const edges: GraphEdge[] = [];
+
+    // Clique A (8 nodes, fully connected)
+    for (let i = 0; i < 8; i++) nodes.push(makePhysicsNode(`A${i}`, 0, 0, 7));
+    for (let i = 0; i < 8; i++) {
+      for (let j = i + 1; j < 8; j++) {
+        edges.push({ source: `A${i}`, target: `A${j}`, type: 'wikilink' });
+      }
+    }
+
+    // Clique B (8 nodes, fully connected)
+    for (let i = 0; i < 8; i++) nodes.push(makePhysicsNode(`B${i}`, 0, 0, 7));
+    for (let i = 0; i < 8; i++) {
+      for (let j = i + 1; j < 8; j++) {
+        edges.push({ source: `B${i}`, target: `B${j}`, type: 'wikilink' });
+      }
+    }
+
+    // Single bridge edge between A0 and B0
+    edges.push({ source: 'A0', target: 'B0', type: 'wikilink' });
+    nodes[0].degree = 8;
+    nodes[8].degree = 8;
+
+    const res = runIslandWarmupLayout(nodes, edges, {
+      centerStrength: 0.018,
+      repelStrength: 2400,
+      linkDistance: 100,
+      maxTicks: 160,
+      maxTimeMs: 300,
+    });
+
+    expect(res.islands).toHaveLength(1);
+    const cliqueA = nodes.slice(0, 8);
+    const cliqueB = nodes.slice(8, 16);
+
+    // Sub-community IDs should cleanly distinguish both cliques
+    expect(cliqueA[0].communityId).toBeDefined();
+    expect(cliqueB[0].communityId).toBeDefined();
+    expect(cliqueA[0].communityId).not.toBe(cliqueB[0].communityId);
+
+    const centroid = (list: PhysicsNode[]) => ({
+      x: list.reduce((s, n) => s + n.x, 0) / list.length,
+      y: list.reduce((s, n) => s + n.y, 0) / list.length,
+    });
+    const avgPairwiseDist = (list: PhysicsNode[]) => {
+      let sum = 0;
+      let count = 0;
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+          sum += Math.hypot(list[i].x - list[j].x, list[i].y - list[j].y);
+          count++;
+        }
+      }
+      return sum / count;
+    };
+
+    const cA = centroid(cliqueA);
+    const cB = centroid(cliqueB);
+    const interCentroidDist = Math.hypot(cA.x - cB.x, cA.y - cB.y);
+    const intraA = avgPairwiseDist(cliqueA);
+    const intraB = avgPairwiseDist(cliqueB);
+
+    expect(interCentroidDist).toBeGreaterThan(Math.max(intraA, intraB) * 1.8);
+  });
+
+  it('Test 3 (No Snap-Back to Origin): keeps packed islands collision-free across 50 live ticks', () => {
+    const { nodes, edges } = buildFourDisconnectedComponents();
+    const res = runIslandWarmupLayout(nodes, edges, {
+      centerStrength: 0.018,
+      repelStrength: 2400,
+      linkDistance: 100,
+      maxTicks: 150,
+      maxTimeMs: 300,
+    });
+
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    let alpha = 0.5;
+    for (let tick = 0; tick < 50; tick++) {
+      stepPhysics(
+        nodes,
+        edges,
+        alpha,
+        {
+          centerStrength: 0.018,
+          repelStrength: 2400,
+          linkDistance: 100,
+          islands: res.islands,
+        },
+        nodeMap
+      );
+      alpha = Math.max(0.05, alpha * 0.97);
+    }
+
+    for (let i = 0; i < res.islands.length; i++) {
+      for (let j = i + 1; j < res.islands.length; j++) {
+        const a = measureBoundingCircle(res.islands[i].nodeIds, nodeMap);
+        const b = measureBoundingCircle(res.islands[j].nodeIds, nodeMap);
+        const dist = Math.hypot(a.cx - b.cx, a.cy - b.cy);
+        expect(dist).toBeGreaterThanOrEqual(a.r + b.r);
+      }
+    }
+  });
+
+  it('Test 4 (Transitive Right-Click Spotlight getConnectedSubgraph): collects all multi-hop nodes and edges safely across cycles', () => {
+    const edges = [
+      { source: 'A', target: 'B' }, // 0
+      { source: 'B', target: 'C' }, // 1
+      { source: 'C', target: 'D' }, // 2
+      { source: 'B', target: 'E' }, // 3
+      { source: 'D', target: 'A' }, // 4 (cycle!)
+      { source: 'X', target: 'Y' }, // 5 (disconnected component)
+    ];
+
+    const sub = getConnectedSubgraph('A', edges);
+    expect(Array.from(sub.nodeIds).sort()).toEqual(['A', 'B', 'C', 'D', 'E']);
+    expect(sub.nodeIds.has('X')).toBe(false);
+    expect(sub.nodeIds.has('Y')).toBe(false);
+    expect(Array.from(sub.edgeIndices).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4]);
+    expect(sub.edgeIndices.has(5)).toBe(false);
   });
 });
